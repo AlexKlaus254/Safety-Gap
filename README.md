@@ -256,7 +256,6 @@ docs/                  getting started, analysis plan, validity notes, free mode
 Start Safety-Gap.*     double-click launchers (Windows .bat, Mac .command; Linux: start-safety-gap.sh)
 scripts/               the generator for tasks 4-8
 tests/                 tests for the tool itself (python -m pytest)
-ROLES.md               who owns what, and where to start
 ```
 
 ## Known limits
@@ -273,9 +272,6 @@ More detail, and how each gap is handled, in [docs/VALIDITY.md](docs/VALIDITY.md
 
 The slacker persona exists only to test how teams respond to an agent that underperforms. It is generic, kept inside this tool, and never used to produce work outside it. Tasks build safety tooling, not attacks.
 
-## Contributing
-
-Start with [ROLES.md](ROLES.md). Run `python -m pytest` and `safety-gap check-tasks` before every pull request.
 
 ## Licence
 
