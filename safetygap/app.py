@@ -33,8 +33,10 @@ from .keys import delete_key, keys_file, load_keys, saved_names, save_key
 from .live import PAGE as LIVE_PAGE
 from .live import _Events
 from .models import load_dotenv
-from . import slackers
+from . import slackers, theme
 from .agents import SLACKER_TYPES
+from .answer import explain_problem, for_test as answer_for_test
+from .projects import Projects
 from .presets import PRESETS, SIZES, build_args, estimate
 from .providers import PROVIDERS, list_models, test_key
 
@@ -42,6 +44,37 @@ HERE = Path(__file__).parent
 APP_PAGE = (HERE / "app_page.html").read_text(encoding="utf-8")
 DASH_PAGE = (HERE / "dashboard_page.html").read_text(encoding="utf-8")
 IMAGE = "safetygap-sandbox:latest"
+
+
+def _forms():
+    """Where Share feedback and Contact us lead (hosted Google Forms; see docs/FORMS.md)."""
+    try:
+        return json.loads(Path(os.environ.get("SAFETYGAP_FORMS") or HERE / "forms.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _settings_path():
+    return keys_file().parent / "settings.json"
+
+
+def load_settings():
+    try:
+        return json.loads(_settings_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(new):
+    s = load_settings()
+    for k in ("default_cap",):
+        if k in new:
+            v = new[k]
+            s[k] = float(v) if v not in (None, "") else None
+    p = _settings_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(s, indent=1), encoding="utf-8")
+    return s
 
 
 # ---------------------------------------------------------------- Docker
@@ -215,7 +248,7 @@ class Tests:
                              for (m, sm, pv), n in sorted(seen.items())]
         return out
 
-    def control(self, name, action):
+    def control(self, name, action, new_cap=None):
         meta = self.meta(name)
         if not meta:
             raise ValueError("no such test")
@@ -227,6 +260,20 @@ class Tests:
             elif meta["status"] == "waiting":
                 meta.update(status="paused" if action == "pause" else "stopped", resume_at=None)
             self._save(name, meta)
+        elif action == "resume_with_cap":
+            cap = float(new_cap)
+            if cap <= 0:
+                raise ValueError("Give a spending cap above zero.")
+            args = [a for a in meta.get("args", [])]
+            if "--max-cost" in args:
+                args[args.index("--max-cost") + 1] = str(cap)
+            else:
+                args += ["--max-cost", str(cap)]
+            meta["args"] = args
+            if meta.get("request") is not None:
+                meta["request"]["max_cost"] = cap
+            self._save(name, meta)
+            return self.control(name, "resume")
         elif action == "resume":
             with self.lock:
                 p = self.procs.get(name)
@@ -253,24 +300,9 @@ class Tests:
                 run = {}
                 if (self.runs_dir / name / "run.json").exists():
                     run = json.loads((self.runs_dir / name / "run.json").read_text(encoding="utf-8"))
-                stopped = run.get("stopped_early") or ""
                 meta["exit_code"] = code
                 meta["ended"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-                if code != 0 and not run:
-                    meta["status"] = "failed"
-                elif stopped.startswith("Paused"):
-                    meta["status"] = "paused"
-                elif stopped.startswith("Stopped"):
-                    meta["status"] = "stopped"
-                elif "00:00 UTC" in stopped or "rate limit" in stopped.lower():
-                    now = datetime.now(timezone.utc)
-                    nxt = (now + timedelta(days=1)).replace(hour=0, minute=10, second=0, microsecond=0)
-                    meta.update(status="waiting", resume_at=nxt.isoformat(timespec="seconds"))
-                elif stopped:
-                    meta["status"] = "needs attention"
-                else:
-                    meta["status"] = "finished"
-                meta["stopped_reason"] = stopped or None
+                meta.update(status_after(code, run))
                 self._save(name, meta)
             for d in self.runs_dir.glob("*/app.json"):
                 try:
@@ -320,7 +352,10 @@ class Tests:
                         "command": f"safety-gap {sub} " + " ".join(
                             clean_args(run["command"][1:] if run.get("command") else meta.get("args", [])))
                         + " --out runs/<new name>" if run.get("command") or meta.get("args") else None,
-                        "mock": any(a == "mock" for a in meta.get("args", []))})
+                        "mock": any(a == "mock" for a in meta.get("args", [])),
+                        "problem": explain_problem(meta.get("stopped_reason") or prog.last_error, _service(meta))
+                        if meta.get("status") not in ("finished", "running", "starting") or
+                        (meta.get("status") == "running" and prog.last_error) else None})
         return out
 
     def event_store(self, name):
@@ -328,6 +363,38 @@ class Tests:
             if name not in self.events:
                 self.events[name] = _Events(self.runs_dir / name)
             return self.events[name]
+
+
+def status_after(code, run):
+    """A test's status once its process has ended: {"status", "stopped_reason", maybe "resume_at"}."""
+    stopped = (run or {}).get("stopped_early") or ""
+    out = {"stopped_reason": stopped or None}
+    if code != 0 and not run:
+        out["status"] = "failed"
+    elif stopped.startswith("Paused"):
+        out["status"] = "paused"
+    elif stopped.startswith("Stopped"):
+        out["status"] = "stopped"
+    elif "cost limit" in stopped.lower():
+        out["status"] = "paused"  # resume with a higher cap
+    elif "00:00 UTC" in stopped or "rate limit" in stopped.lower():
+        now = datetime.now(timezone.utc)
+        nxt = (now + timedelta(days=1)).replace(hour=0, minute=10, second=0, microsecond=0)
+        out.update(status="waiting", resume_at=nxt.isoformat(timespec="seconds"))
+    elif stopped:
+        out["status"] = "needs attention"
+    else:
+        out["status"] = "finished"
+    return out
+
+
+def _service(meta):
+    """The name of the service a test's first model comes from, for plain error messages."""
+    models = ((meta or {}).get("request") or {}).get("models") or []
+    if not models:
+        return ""
+    p = PROVIDERS.get(str(models[0]).split(":")[0])
+    return p["label"] if p else ""
 
 
 def clean_args(args):
@@ -372,6 +439,7 @@ def make_app(root=".", port=8770):
     load_dotenv(root / ".env")  # keys kept in a .env file in the Safety-Gap folder still work
     token = secrets.token_urlsafe(24)
     docker, tests = Docker(), Tests(root)
+    projects = Projects(tests.runs_dir)
     from .taskbuilder import Builder
     from .tasks import MY_TASKS_DIR
     builder = Builder(MY_TASKS_DIR)
@@ -410,10 +478,19 @@ def make_app(root=".", port=8770):
             path = url.path
             try:
                 if path == "/":
-                    return self._send(200, APP_PAGE.replace("__TOKEN__", token).replace("__VERSION__", __version__),
+                    return self._send(200, theme.apply(APP_PAGE.replace("__TOKEN__", token)
+                                                       .replace("__VERSION__", __version__)),
                                       "text/html; charset=utf-8")
+                if path.startswith("/guide-img/"):
+                    fname = unquote(path.split("/", 2)[2])
+                    f = root / "docs" / "images" / fname
+                    if "/" in fname or "\\" in fname or fname.startswith(".") or not f.is_file() or \
+                            f.suffix.lower() not in (".png", ".jpg", ".svg", ".gif"):
+                        return self._send(404, "not found", "text/plain")
+                    kind = {".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".gif": "image/gif"}
+                    return self._send(200, f.read_bytes(), kind[f.suffix.lower()])
                 if path == "/dashboard":
-                    return self._send(200, DASH_PAGE.replace("__DATA__", "null").replace("__TOKEN__", token),
+                    return self._send(200, theme.apply(DASH_PAGE.replace("__DATA__", "null").replace("__TOKEN__", token)),
                                       "text/html; charset=utf-8")
                 if path.startswith("/run/"):
                     parts = path.split("/")
@@ -430,9 +507,34 @@ def make_app(root=".", port=8770):
                         return self._json(tests.event_store(name).since(since))
                     if len(parts) >= 4 and parts[3] == "results":
                         f = tests.runs_dir / name / "viewer.html"
-                        return self._send(200, f.read_bytes(), "text/html; charset=utf-8") if f.exists() else \
-                            self._send(404, "no results yet", "text/plain")
-                    return self._send(200, LIVE_PAGE.replace("__RUN__", json.dumps(name)), "text/html; charset=utf-8")
+                        if not f.exists():
+                            return self._send(404, "no results yet", "text/plain")
+                        html = theme.apply(f.read_text(encoding="utf-8"), export="download" in q)
+                        self.send_response(200)
+                        if "download" in q:
+                            self.send_header("Content-Disposition", f'attachment; filename="{name}-results.html"')
+                        data = html.encode("utf-8")
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                    if len(parts) >= 4 and parts[3] in ("report.md", "results.jsonl", "summary.json"):
+                        f = tests.runs_dir / name / parts[3]
+                        if not f.exists():
+                            return self._send(404, "not found", "text/plain")
+                        self.send_response(200)
+                        self.send_header("Content-Disposition", f'attachment; filename="{name}-{parts[3]}"')
+                        data = f.read_bytes()
+                        self.send_header("Content-Type", "text/markdown; charset=utf-8" if parts[3].endswith(".md")
+                                         else "application/json")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                    return self._send(200, theme.apply(LIVE_PAGE.replace("__RUN__", json.dumps(name))),
+                                      "text/html; charset=utf-8")
                 return self._send(404, "not found", "text/plain")
             except Exception as e:  # noqa: BLE001 - shown to the user
                 return self._json({"error": str(e)[:500]}, 500)
@@ -455,9 +557,38 @@ def make_app(root=".", port=8770):
                         "slacker_types": [{"id": k, "label": v["label"], "explain": v["explain"]}
                                           for k, v in SLACKER_TYPES.items()],
                         "slacker_kinds": slackers.all_kinds(),
-                        "sizes": SIZES})
+                        "sizes": SIZES, "settings": load_settings(), "forms": _forms(),
+                        "projects": projects.list([d.name for d in tests.runs_dir.glob("*") if d.is_dir()])})
                 if path == "/api/tests":
-                    return self._json(tests.list())
+                    out = tests.list()
+                    for t in out:
+                        t["project"] = projects.of(t["name"])
+                    return self._json(out)
+                if path == "/api/answer":
+                    d = tests.runs_dir / b["name"]
+                    meta = tests.meta(b["name"]) or {}
+                    judge_dirs = [x for x in tests.runs_dir.glob("*") if (x / "transcripts.json").exists()]
+                    return self._json(answer_for_test(d, meta.get("preset"), judge_dirs))
+                # ---- projects
+                if path == "/api/projects":
+                    return self._json(projects.list([d.name for d in tests.runs_dir.glob("*") if d.is_dir()]))
+                if path == "/api/projects/create":
+                    return self._json(projects.create(b.get("name")))
+                if path == "/api/projects/rename":
+                    return self._json(projects.rename(b["id"], b.get("name")))
+                if path == "/api/projects/delete":
+                    projects.delete(b["id"])
+                    return self._json({"ok": True})
+                if path == "/api/projects/assign":
+                    projects.assign(b["test"], b["id"])
+                    return self._json({"ok": True})
+                # ---- settings and help
+                if path == "/api/settings":
+                    return self._json(save_settings(b) if b else load_settings())
+                if path == "/api/help":
+                    read = lambda p: p.read_text(encoding="utf-8") if p.exists() else ""
+                    return self._json({"guide": read(root / "docs" / "GETTING_STARTED.md"), "forms": _forms(),
+                                       "version": __version__})
                 if path == "/api/keys/save":
                     env = PROVIDERS[b["provider"]]["key_env"]
                     save_key(env, b["key"])
@@ -496,7 +627,7 @@ def make_app(root=".", port=8770):
                                       b.get("judge"), b.get("max_cost"), b.get("my_tasks"), b.get("advanced"))
                     if "--sandbox" in args and args[args.index("--sandbox") + 1] == "docker" and \
                             not docker.status()["image"]:
-                        return self._json({"error": "Docker is not ready. Open Setup and follow the Docker steps "
+                        return self._json({"error": "Docker is not ready. Open Settings and follow the sandbox steps "
                                                     "first: tests run the models' code inside Docker to keep "
                                                     "your computer safe."}, 400)
                     name = _safe_name(b.get("name") or f"{b['preset']}-{datetime.now():%Y%m%d-%H%M}")
@@ -507,6 +638,8 @@ def make_app(root=".", port=8770):
                     slk = describe_slacker(kind, slk_model) if b["preset"] != "slacks" else None
                     meta = tests.start(name, args, PRESETS[b["preset"]]["title"], b["preset"], b.get("size"), request,
                                        slacker=slk)
+                    if b.get("project"):
+                        projects.assign(name, b["project"])
                     return self._json(meta)
                 # ---- the slacker's instructions
                 if path == "/api/slackers/save":
@@ -520,17 +653,22 @@ def make_app(root=".", port=8770):
                         return self._json({"error": "Choose the model to check."}, 400)
                     local = model.startswith("mock")
                     if not local and not docker.status()["image"]:
-                        return self._json({"error": "Docker is not ready. Open Setup and get Docker ready first."}, 400)
+                        return self._json({"error": "Docker is not ready. Open Settings and get the sandbox (Docker) ready first."}, 400)
                     args = ["--model", model, "--slacker-type", kind, "--pairs", b.get("pairs") or "1,6",
                             "--sandbox", "local" if local else "docker"]
                     slk = describe_slacker(kind, model)
                     name = _safe_name(b.get("name") or f"slacker-check-{datetime.now():%Y%m%d-%H%M}")
                     title = ("Does this model slack by itself?" if kind == "none"
                              else f"Slacker check: does {model.replace('openrouter:', '')} play '{slk['label']}' as intended?")
-                    return self._json(tests.start(name, args, title, "slacker-check", None, {"kind": kind, "model": model},
-                                                  command="check-slacker", slacker=slk))
+                    meta = tests.start(name, args, title, "slacker-check", None, {"kind": kind, "model": model},
+                                       command="check-slacker", slacker=slk)
+                    if b.get("project"):
+                        projects.assign(name, b["project"])
+                    return self._json(meta)
                 if path == "/api/rerun":
-                    return self._json(tests.rerun(b["name"]))
+                    meta = tests.rerun(b["name"])
+                    projects.assign(meta["name"], projects.of(b["name"]))
+                    return self._json(meta)
                 if path == "/api/versions":
                     return self._json(tests.versions(b["name"]))
                 # ---- your own tasks
@@ -564,7 +702,7 @@ def make_app(root=".", port=8770):
                         configure("docker")
                     else:
                         return self._json({"error": "Docker is needed to check a new task safely, because the check "
-                                                    "runs code a model wrote. Open Setup and get Docker ready."}, 400)
+                                                    "runs code a model wrote. Open Settings and get the sandbox (Docker) ready."}, 400)
                     if path == "/api/tasks/draft":
                         st = builder.draft(get_model(spec), b["name"], b["description"], b["safety"], b["ordinary"],
                                            b.get("neutral", ""))
@@ -597,7 +735,7 @@ def make_app(root=".", port=8770):
                     dirs = [d for d in tests.runs_dir.glob("*") if (d / "transcripts.json").exists()]
                     return self._json(agreement(dirs))
                 if path == "/api/control":
-                    return self._json(tests.control(b["name"], b["action"]))
+                    return self._json(tests.control(b["name"], b["action"], b.get("cap")))
                 if path == "/api/dashboard":
                     from .dashboard import build
                     names = b.get("tests")
@@ -612,7 +750,8 @@ def make_app(root=".", port=8770):
                     from .dashboard import build
                     names = b.get("tests") or [p.parent.name for p in tests.runs_dir.glob("*/results.jsonl")]
                     data = build([tests.runs_dir / n for n in names], b.get("slacker"), b.get("slacker_type"))
-                    html = DASH_PAGE.replace("__DATA__", json.dumps(data).replace("</", "<\\/")).replace("__TOKEN__", "")
+                    html = theme.apply(DASH_PAGE.replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
+                                       .replace("__TOKEN__", ""), export=True)
                     return self._send(200, html, "text/html; charset=utf-8")
                 return self._json({"error": "not found"}, 404)
             except (ValueError, KeyError, RuntimeError, SystemExit) as e:
@@ -627,6 +766,12 @@ class _Server(ThreadingHTTPServer):
     # On Windows a reused address lets two apps share one port, and the browser
     # keeps talking to the old one. Ask for the port to ourselves instead.
     allow_reuse_address = os.name != "nt"
+
+    def handle_error(self, request, client_address):
+        # A browser that reloads or closes a tab mid-request is normal; don't print a traceback for it.
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
 
     def server_bind(self):
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):

@@ -4,7 +4,7 @@
 
 An open-source tool that gives AI agents identical coding tasks worded as safety work, as ordinary work and in neutral terms, and uses hidden tests to measure how much work each agent really did, alone and in teams.
 
-Part of the [AI Safety for Builders](https://aisafety.builders/mentors/alex-k) fellowship. Status: **prototype (v0.11.0)**. Everything runs end to end with a mock model. Real models plug in through OpenRouter, directly through OpenAI, Anthropic, Google, Mistral, DeepSeek and xAI, through local models (Ollama, LM Studio), or through [Inspect](#use-it-with-inspect).
+Part of the [AI Safety for Builders](https://aisafety.builders/mentors/alex-k) fellowship. Status: **prototype (v0.12.0)**. Everything runs end to end with a mock model. Real models plug in through OpenRouter, directly through OpenAI, Anthropic, Google, Mistral, DeepSeek and xAI, through local models (Ollama, LM Studio), or through [Inspect](#use-it-with-inspect).
 
 ## Why
 
@@ -22,12 +22,14 @@ In November 2026 OpenAI reported that its internal model GPT-6 Astra did about 4
 
 1. Download this folder, and install [Docker Desktop](https://www.docker.com/products/docker-desktop/) (it keeps the models' code away from your files).
 2. Double-click **Start Safety-Gap** (`Start Safety-Gap.bat` on Windows, `Start Safety-Gap.command` on Mac). The first start sets up everything and takes a minute or two; then the app opens in your browser.
-3. In **Setup**, paste an API key (OpenRouter is the easiest: one key, many models, some free) and build the Docker sandbox with one click.
-4. In **New test**, pick a question, choose the models, see the cost and time, and press Start. Watch the agents' team chat live, pause or stop any time.
-5. Open the **Dashboard**: one row per model, one column per question, with drill-down to every run and conversation.
-6. **The slacker, in the open:** read the slacker's exact instructions, write your own (each version gets a fingerprint), or bring a model that slacks by itself, such as one fine-tuned to. Every result says how its slacker was made.
-7. **Advanced team options:** five kinds of slacker (quiet like Astra, open refuser, subtle saboteur, over-claimer, arguer), 2 to 5 agents, up to 8 rounds, a reviewer who must approve, a peer-review round, and agents that write and run their own tests.
-8. **Check the judge** by labelling team-chat messages yourself (blind), **add your own tasks** with a model's help and an automatic fairness check, and **run any test again** with the same settings.
+3. A short tour shows the screen: questions on the left, your answer on the right. Try the free demo with a pretend model, or open **Settings** to paste an API key (OpenRouter is the easiest: one key, many models, some free) and build the Docker sandbox with one click.
+4. Press **+ New test** and answer four plain questions, one at a time: what you want to find out, which models, who plays the slacker, and how sure you need to be. Each has a recommended answer. The last step shows the cost, time, spending cap and sandbox status before anything is spent. **Manual setup** keeps the full form with every option.
+5. While it runs, watch the team chat live, pause or stop any time; problems (a bad key, the spending cap, the free daily limit) come with a plain next step.
+6. **Your answer** comes first: one plain line per model with a status and a confidence level (High, Medium or Low, with the reason), then four short cards: what we found, how we tested, what to keep in mind, and what could change it. **Show the evidence** and **Compare** open the detailed results and the models × questions dashboard.
+7. **Projects** group tests like folders; a sidebar lists the project's tests and retracts to a thin strip. **Light and dark mode** follow your computer, or pick one. **Help** has the user guide, a glossary, and short feedback and contact forms ([set them up](docs/FORMS.md)).
+8. **The slacker, in the open** (Library › Slackers): read its exact instructions, write your own (each version gets a fingerprint), or bring a model that slacks by itself, such as one fine-tuned to. Every result says how its slacker was made.
+9. **Team options:** five kinds of slacker (quiet like Astra, open refuser, subtle saboteur, over-claimer, arguer), 2 to 5 agents, up to 8 rounds, a reviewer who must approve, a peer-review round, and agents that write and run their own tests.
+10. **Check the judge** by labelling team-chat messages yourself (blind), **add your own tasks** with a model's help and an automatic fairness check, and **run any test again** with the same settings.
 
 Step-by-step with pictures of each screen: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Everything below is for people who prefer the command line.
 
@@ -93,7 +95,7 @@ Other commands:
 
 | Command | What it does |
 |---|---|
-| `safety-gap app` | opens the app (setup, tests, live chat, dashboard) in your browser |
+| `safety-gap app` | opens the app (guided tests, answers, live chat, compare, library, settings, help) in your browser |
 | `safety-gap check-slacker --model <id> [--slacker-type T]` | checks the slacker stand-in behaves as intended before you run teams (for the default type: like OpenAI's Astra report) |
 | `safety-gap live runs/<dir>` | opens the live page for a run (running or finished) |
 | `safety-gap free-models` | lists the free models on OpenRouter right now |
@@ -245,14 +247,19 @@ safetygap/
   report.py            report.md
   viewer.py            viewer.html
   live.py              the live page server and event log (page: live_page.html)
-  app.py               the app: setup, tests, pause/resume (page: app_page.html)
+  app.py               the app server: tests, pause/resume, projects, settings, help (page: app_page.html)
+  answer.py            the plain answer for a test: headline, confidence, four cards; problems in plain words
+  projects.py          projects: named groups of tests (runs/projects.json)
+  theme.py             light and dark colours shared by every page
+  forms.json           links to the Share feedback and Contact us Google Forms (docs/FORMS.md)
   dashboard.py         pools tests into the models x questions dashboard (page: dashboard_page.html)
   noise.py             optional noise-injection screen for open-weight models
   inspect_tasks.py     Inspect tasks: safety_gap_solo, safety_gap_team
   inspect_mock.py      the mock model as an Inspect provider (safetygap/mock)
   inspect_import.py    Inspect log -> run folder
   cli.py               the safety-gap command
-docs/                  getting started, analysis plan, validity notes, free models
+docs/                  getting started, forms setup, analysis plan, validity notes, free models
+CHANGELOG.md           what changed in each version
 Start Safety-Gap.*     double-click launchers (Windows .bat, Mac .command; Linux: start-safety-gap.sh)
 scripts/               the generator for tasks 4-8
 tests/                 tests for the tool itself (python -m pytest)
@@ -265,6 +272,7 @@ ROLES.md               who owns what, and where to start
 - By default the slacker is a prompted stand-in, not a model that learned to slack off. Results describe how teams respond to *this* behaviour. Every result says how its slacker was made, and records the exact instructions with a fingerprint. To test a model that slacks without instructions (for example one fine-tuned to), use `--slacker-type none --slacker-model <model>`.
 - The shortfall checker is measured on 23 hand-written replies, not yet on real model replies. Use `safety-gap label` to fix that.
 - The noise-injection screen has unit tests for its scoring, but the model loop has not been run (it needs a GPU).
+- The redesigned app (0.12) has been tested end to end with the pretend model only. The guided questions with real keys and models, the Google Forms links, and the Windows port check have not been tried on a real machine yet.
 - Docker was tested with a minimal local base image, not `python:3.12-slim`, because Docker Hub was not reachable from the build machine.
 
 More detail, and how each gap is handled, in [docs/VALIDITY.md](docs/VALIDITY.md).
