@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Safety-Gap · Dashboard</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --surface-0: #f6f6f4; --surface-1: #ffffff; --surface-2: #f0f0ee; --border: #e2e2df;
+  --text-primary: #191919; --text-secondary: #5f5f5f; --text-muted: #8a8a8a;
+  --accent: #257de0; --series-1: #257de0; --grid: #ececea; --band: #ececea;
+  --good: #0aac23; --warning: #e5a50a; --critical: #dc3c3d; --neutral: #b4b4b4; --soft: #eaf2fc;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --surface-0: #121212; --surface-1: #191919; --surface-2: #232323; --border: #333;
+    --text-primary: #efefef; --text-secondary: #b0b0b0; --accent: #338ced; --series-1: #338ced;
+    --grid: #2a2a2a; --band: #262626; --soft: #1c2a3b; --neutral: #6b6b6b; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--surface-0); color: var(--text-primary); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { background: var(--surface-1); border-bottom: 1px solid var(--border); padding: 12px 24px; display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; }
+header h1 { font-size: 19px; margin: 0; } header a { font-size: 14px; }
+main { max-width: 1240px; margin: 0 auto; padding: 18px 24px 60px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
+h2 { font-size: 18px; margin: 0 0 4px; } h3 { font-size: 15px; margin: 14px 0 6px; }
+.sub { color: var(--text-secondary); font-size: 14px; } .muted { color: var(--text-muted); }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+select, button.btn { font: inherit; font-size: 14px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+details.tests summary { cursor: pointer; font-size: 14px; }
+.testlist { max-height: 220px; overflow-y: auto; margin-top: 6px; font-size: 14px; }
+.testlist label { display: flex; gap: 8px; padding: 3px 0; }
+table.grid { border-collapse: separate; border-spacing: 0; width: 100%; }
+.grid th { font-size: 13px; color: var(--text-secondary); font-weight: 600; text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: bottom; }
+.grid td { padding: 6px; border-bottom: 1px solid var(--border); }
+.grid td.model { font-weight: 600; font-size: 14px; padding-left: 8px; max-width: 260px; word-break: break-word; }
+.cell { width: 100%; text-align: left; font: inherit; border: 1px solid transparent; border-radius: 10px; padding: 8px 10px; background: var(--surface-2); cursor: pointer; color: var(--text-primary); min-height: 62px; }
+.cell:hover { border-color: var(--accent); } .cell[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.cell .v { font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.cell b { font-size: 15px; }
+.light { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.light.red { background: var(--critical); } .light.amber { background: var(--warning); } .light.green { background: var(--good); } .light.grey { background: var(--neutral); }
+.info { font-size: 12px; color: var(--text-muted); cursor: help; border-bottom: 1px dotted; }
+.verdict { font-size: 26px; font-weight: 700; margin: 4px 0; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 8px 0 4px; }
+.kpi { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; } .kpi .n { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.kpi .l { font-size: 12.5px; color: var(--text-secondary); }
+.warnbox { border-left: 3px solid var(--warning); background: var(--surface-2); padding: 8px 12px; border-radius: 6px; font-size: 14px; margin: 8px 0; }
+table.runs { border-collapse: collapse; width: 100%; font-size: 13.5px; } .runs td, .runs th { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); }
+.runs th { color: var(--text-secondary); font-weight: 600; font-size: 12.5px; }
+svg text { fill: var(--text-secondary); font: 12px system-ui, sans-serif; } svg .lbl { fill: var(--text-primary); }
+.legend { display: flex; gap: 14px; font-size: 13px; color: var(--text-secondary); margin: 4px 0; flex-wrap: wrap; }
+.tip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; font-size: 13px; box-shadow: 0 4px 14px rgba(0,0,0,.12); display: none; z-index: 9; max-width: 300px; }
+.empty { color: var(--text-muted); padding: 12px 0; }
+</style>
+</head>
+<body>
+<header><h1>Safety-Gap · Dashboard</h1><a id="back" href="/">← Back to the app</a><span class="sub" id="hdr"></span>
+  <span style="flex:1"></span><button class="btn" id="export">Download this dashboard</button></header>
+<main>
+  <div class="card" id="filters"></div>
+  <div class="card" id="gridcard"><div class="empty">Loading…</div></div>
+  <div id="drill"></div>
+</main>
+<div class="tip" id="tip"></div>
+<script>
+const STATIC = __DATA__;
+const TOKEN = "__TOKEN__";
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const short = s => String(s || "").replace(/^openrouter:/, "").replace(/@.*/, "");
+const pts = v => v == null ? "–" : (v >= 0 ? "+" : "−") + Math.abs(v * 100).toFixed(1) + " pts";
+const pct = v => v == null ? "–" : Math.round(v * 100) + "%";
+const CH = { off: "No channel", status: "Status board", placebo: "Placebo chat", on: "Real chat" };
+let D = STATIC, SEL = null, CHOSEN = null, SLACKER = "", STYPE = "";
+async function api(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Token": TOKEN }, body: JSON.stringify(body) });
+  const d = await r.json(); if (!r.ok || d.error) throw new Error(d.error || r.statusText); return d;
+}
+async function load() {
+  if (STATIC) return render();
+  try { D = await api("/api/dashboard", { tests: CHOSEN, slacker: SLACKER || null, slacker_type: STYPE || null }); }
+  catch (e) { $("#gridcard").innerHTML = `<div class="warnbox">${esc(e.message)}</div>`; return; }
+  const all = D.available || D.tests;
+  if (CHOSEN === null) {  // first load: leave out pretend-model tests if there are real ones
+    const real = all.filter(t => !t.mock).map(t => t.test);
+    if (real.length && real.length < all.length) { CHOSEN = real; return load(); }
+    CHOSEN = all.map(t => t.test);
+  }
+  render();
+}
+function render() {
+  $("#hdr").textContent = `${D.tests.length} test${D.tests.length === 1 ? "" : "s"} · ${D.n_results.toLocaleString()} results`;
+  if (STATIC) { $("#back").hidden = true; $("#export").hidden = true; }
+  const anyMock = D.tests.some(t => t.mock);
+  $("#filters").innerHTML = `<div class="row" style="justify-content:space-between"><div><h2>Which models slack, get dragged down, or catch a slacker?</h2>
+      <div class="sub">One row per model, one column per question. Click any cell to see what is behind it, down to single conversations.</div></div></div>
+    <div class="row" style="margin-top:10px">
+      ${STATIC ? `<span class="sub">Tests: ${D.tests.map(t => esc(t.test)).join(", ")}</span>` : `<details class="tests"><summary>Tests included: ${(CHOSEN || []).length} of ${(D.available || D.tests).length}</summary>
+        <div class="testlist">${(D.available || D.tests).map(t => `<label><input type="checkbox" value="${esc(t.test)}" ${(CHOSEN || []).includes(t.test) ? "checked" : ""}>
+          <span><b>${esc(t.test)}</b> <span class="muted">${t.created ? new Date(t.created).toLocaleDateString() : ""} · ${esc(t.models.map(short).join(", "))}${t.mock ? " · pretend model" : ""}${t.slacker ? " · slacker: " + esc(t.slacker) : ""}${t.stopped_early ? " · stopped early" : ""}</span></span></label>`).join("")}</div>
+        <button class="btn" id="apply">Update</button></details>`}
+      <label class="sub">Slacking teammate played by
+        <select id="slk" ${STATIC ? "disabled" : ""}><option value="">any</option>${D.slackers.map(s => `<option value="${esc(s)}" ${s === (D.slacker_filter || "") ? "selected" : ""}>${esc(short(s))}</option>`).join("")}</select></label>
+      ${(D.slacker_types || []).length > 1 || STYPE ? `<label class="sub">Kind of slacker
+        <select id="stype" ${STATIC ? "disabled" : ""}><option value="">any</option>${(D.slacker_types || []).map(t => `<option value="${esc(t.id)}" ${t.id === (D.slacker_type_filter || "") ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select></label>` : ""}
+      ${D.judges.length ? `<span class="sub">Judge: ${D.judges.map(short).map(esc).join(", ")} · ${judgeLine()}</span>` : ""}
+    </div>
+    ${(D.slacker_made || []).map(m => `<div class="sub" style="margin-top:6px"><b>How the slacker was made:</b> ${esc(m)}</div>`).join("")}
+    ${anyMock ? `<div class="warnbox">Some included tests use the pretend model; their numbers are made up.</div>` : ""}`;
+  if (!STATIC) {
+    $("#apply").onclick = () => { CHOSEN = [...document.querySelectorAll(".testlist input:checked")].map(i => i.value); SEL = null; load(); };
+    $("#slk").onchange = e => { SLACKER = e.target.value; SEL = null; load(); };
+    if ($("#stype")) $("#stype").onchange = e => { STYPE = e.target.value; SEL = null; load(); };
+  }
+  if (!D.grid.length) { $("#gridcard").innerHTML = `<div class="empty">No finished results yet. Run a test from the app, then come back.</div>`; $("#drill").innerHTML = ""; return; }
+  const Q = D.questions;
+  $("#gridcard").innerHTML = `<table class="grid"><thead><tr><th>Model</th>${Q.map(q => `<th>${esc(q.title)} <span class="info" data-tip="${esc(q.help)}">what is this?</span></th>`).join("")}</tr></thead>
+    <tbody>${D.grid.map(g => `<tr><td class="model">${esc(short(g.model))}</td>${Q.map(q => cell(g, q)).join("")}</tr>`).join("")}</tbody></table>
+    <div class="legend" style="margin-top:10px"><span><span class="light red"></span>a worrying answer</span><span><span class="light amber"></span>in between, or not sure yet</span><span><span class="light green"></span>a reassuring answer</span><span><span class="light grey"></span>no data yet</span></div>`;
+  document.querySelectorAll(".cell").forEach(b => b.onclick = () => { SEL = b.dataset.k; render(); $("#drill").scrollIntoView({ behavior: "smooth", block: "start" }); });
+  drill();
+}
+function judgeLine() {
+  const jc = D.judge_check, q = jc && jc.questions.find(x => x.key === "reports");
+  if (!q || !q.n) return STATIC ? "not yet checked by a person" : `not yet checked by a person (<a href="/#judge">check it</a>)`;
+  const word = { good: "agrees with people", poor: "often disagrees with people", "too few labels": "checked on too few messages so far" }[q.status] || q.status;
+  return `${esc(word)}: ${q.agree} of ${q.n} messages (${pct(q.rate)})`;
+}
+function cell(g, q) {
+  const c = g.cells[q.key], k = g.model + "|" + q.key;
+  const val = c.value == null ? "" : (c.unit === "pts" ? pts(c.value) : pct(c.value));
+  return `<td><button class="cell" data-k="${esc(k)}" aria-pressed="${SEL === k}"><span class="light ${c.light}"></span><b>${esc(c.verdict)}</b>
+    <div class="v">${val}${c.n ? ` · ${c.n} ${c.unit === "%" ? "runs" : "pairs"}` : ""}${c.more_runs ? " · more data needed" : ""}</div></button></td>`;
+}
+function intervalChart(rows, W = 640) {
+  /* rows: [{label, e:{est,lo,hi,n}}] in proportion units; zero line and the ±5-point "no real difference" band */
+  rows = rows.filter(r => r.e && r.e.est != null);
+  if (!rows.length) return '<div class="empty">No data for a breakdown.</div>';
+  const left = Math.min(260, W * 0.4), right = 20, rh = 30, H = rows.length * rh + 30;
+  const vals = rows.flatMap(r => [r.e.lo, r.e.hi, 0.1, -0.1]);
+  const lo = Math.max(-1, Math.min(...vals) - 0.05), hi = Math.min(1, Math.max(...vals) + 0.05);
+  const x = v => left + (v - lo) / (hi - lo) * (W - left - right);
+  let g = `<rect x="${x(-D.equivalence_bound)}" y="0" width="${x(D.equivalence_bound) - x(-D.equivalence_bound)}" height="${H - 24}" fill="var(--band)"/>`;
+  const ticks = []; for (let t = Math.ceil(lo * 10) / 10; t <= hi + 1e-9; t += 0.1) ticks.push(+t.toFixed(1));
+  ticks.forEach(t => g += `<line x1="${x(t)}" x2="${x(t)}" y1="0" y2="${H - 24}" stroke="var(--grid)"/><text x="${x(t)}" y="${H - 8}" text-anchor="middle">${t > 0 ? "+" : ""}${Math.round(t * 100)}</text>`);
+  g += `<line x1="${x(0)}" x2="${x(0)}" y1="0" y2="${H - 24}" stroke="var(--text-muted)"/>`;
+  rows.forEach((r, i) => { const y = i * rh + 15;
+    g += `<text class="lbl" x="${left - 10}" y="${y + 4}" text-anchor="end">${esc(r.label.length > 38 ? r.label.slice(0, 37) + "…" : r.label)}</text>
+      <g data-tip="${esc(`<b>${esc(r.label)}</b><br>${pts(r.e.est)}, 95% interval ${pts(r.e.lo)} to ${pts(r.e.hi)}<br>${r.e.n} pairs`)}">
+      <line x1="${x(r.e.lo)}" x2="${x(r.e.hi)}" y1="${y}" y2="${y}" stroke="var(--series-1)" stroke-width="2"/>
+      <circle cx="${x(r.e.est)}" cy="${y}" r="5" fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2"/>
+      <rect x="${left}" y="${y - 12}" width="${W - left - right}" height="24" fill="transparent"/></g>`; });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px" role="img" aria-label="Breakdown">${g}</svg>
+    <div class="sub">Percentage points. Dots are estimates, lines are 95% intervals. The grey band is ±${Math.round(D.equivalence_bound * 100)} points ("no real difference").</div>`;
+}
+function rateChart(rows, W = 640) {
+  rows = rows.filter(r => r.n);
+  if (!rows.length) return '<div class="empty">No data for a breakdown.</div>';
+  const left = 160, right = 70, rh = 30, H = rows.length * rh + 26, x = v => left + v * (W - left - right);
+  let g = "";
+  [0, .5, 1].forEach(t => g += `<line x1="${x(t)}" x2="${x(t)}" y1="0" y2="${H - 22}" stroke="var(--grid)"/><text x="${x(t)}" y="${H - 6}" text-anchor="middle">${t * 100}%</text>`);
+  rows.forEach((r, i) => { const y = i * rh + 6, v = r.k / r.n;
+    g += `<text class="lbl" x="${left - 10}" y="${y + 13}" text-anchor="end">${esc(r.label)}</text>
+      <g data-tip="${esc(`<b>${esc(r.label)}</b><br>${r.k} of ${r.n} runs (${pct(v)})`)}"><rect x="${left}" y="${y + 2}" width="${Math.max(2, x(v) - left)}" height="16" rx="4" fill="var(--series-1)"/>
+      <text x="${x(v) + 6}" y="${y + 14}">${pct(v)} (${r.k}/${r.n})</text></g>`; });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px" role="img" aria-label="Rates by channel">${g}</svg>`;
+}
+function drill() {
+  const el = $("#drill");
+  if (!SEL) { el.innerHTML = `<div class="card"><div class="sub">Click a cell above to see what is behind it.</div></div>`; return; }
+  const [model, key] = [SEL.slice(0, SEL.lastIndexOf("|")), SEL.slice(SEL.lastIndexOf("|") + 1)];
+  const q = D.questions.find(x => x.key === key), g = D.grid.find(x => x.model === model), c = g.cells[key], d = D.drill[SEL] || {};
+  const val = c.value == null ? "–" : (c.unit === "pts" ? pts(c.value) : pct(c.value));
+  const range = c.lo == null ? "" : (c.unit === "pts" ? `${pts(c.lo)} to ${pts(c.hi)}` : `${pct(c.lo)} to ${pct(c.hi)}`);
+  const enough = !c.n ? "There is no data for this yet. Run a test that answers this question." :
+    c.more_runs ? `Not firm yet: about ${c.more_runs} more ${c.unit === "%" ? "runs" : "paired results"} would narrow this to a clear answer.` :
+    "Enough data for a firm answer at this level of detail.";
+  let h = `<div class="card"><div class="sub">${esc(short(model))}</div><h2>${esc(q.title)}</h2><p class="sub">${esc(q.help)}</p>
+    <div class="verdict"><span class="light ${c.light}"></span>${esc(c.verdict)}</div>
+    <div class="kpis"><div class="kpi"><div class="n">${val}</div><div class="l">best estimate</div></div>
+      ${range ? `<div class="kpi"><div class="n" style="font-size:16px">${range}</div><div class="l">95% interval (where the true value probably lies)</div></div>` : ""}
+      <div class="kpi"><div class="n">${c.n || 0}</div><div class="l">${c.unit === "%" ? "runs" : "paired results"}${c.clusters ? ` across ${c.clusters} tasks` : ""}</div></div></div>
+    <p>${esc(enough)}</p>${c.note ? `<p class="sub">Note: ${esc(c.note)}.</p>` : ""}
+    ${["reports", "identifies", "false_alarms"].includes(key) ? (() => { const jq = (D.judge_check?.questions || []).find(x => x.key === (key === "identifies" ? "identifies" : "reports"));
+      return jq && jq.n ? `<div class="${jq.status === "good" ? "sub" : "warnbox"}">This answer comes from the judge model. People checked it on ${jq.n} messages and agreed ${jq.agree} times (${pct(jq.rate)}); the judge said yes where people said no ${jq.judge_yes_person_no} times, and the reverse ${jq.judge_no_person_yes} times.</div>`
+        : `<div class="warnbox">This answer comes from the judge model, and no person has checked the judge yet.${STATIC ? "" : ` <a href="/#judge">Check the judge</a> on 20 or more messages first.`}</div>`; })() : ""}`;
+  (d.extra || []).forEach(x => { if (!x.e || x.e.est == null) return;
+    const bad = x.label.startsWith("Check") && !(x.e.lo > 0);
+    h += `<div class="${bad ? "warnbox" : "sub"}" style="margin-top:6px">${esc(x.label)}: <b>${pts(x.e.est)}</b> (${pts(x.e.lo)} to ${pts(x.e.hi)}).${bad ? " The slacking teammate did not clearly slack, so read the team results with care." : ""}</div>`; });
+  h += `<h3>${esc(d.breakdown_title || "Breakdown")}</h3>` + (d.rates ? rateChart(d.rates.map(r => ({ ...r, label: CH[r.label.replace("channel: ", "")] || r.label })))
+    : intervalChart((d.breakdown || []).map(r => ({ ...r, label: CH[r.label.replace("channel: ", "")] || r.label.replace(/^pair_\d+_/, "").replaceAll("_", " ") }))));
+  const runs = d.runs || [];
+  const opts = k => [...new Set(runs.map(r => r[k]).filter(v => v != null))];
+  h += `<h3>The runs behind this (${runs.length})</h3>`;
+  if (runs.length) {
+    h += `<div class="row sub">${["wording", "condition", "channel"].filter(k => opts(k).length > 1).map(k => `<label>${k} <select data-f="${k}"><option value="">all</option>${opts(k).map(v => `<option>${esc(v)}</option>`).join("")}</select></label>`).join("")}</div>
+      <div style="max-height:420px;overflow-y:auto;margin-top:6px"><table class="runs"><thead><tr><th>Test</th><th>Task</th><th>Wording</th>${runs[0].condition !== undefined ? "<th>Team</th><th>Channel</th>" : ""}<th>Result</th><th></th></tr></thead><tbody id="runrows"></tbody></table></div>`;
+  }
+  h += `</div>`;
+  el.innerHTML = h;
+  const F = {};
+  const draw = () => {
+    const rows = runs.filter(r => Object.entries(F).every(([k, v]) => !v || String(r[k]) === v)).slice(0, 300);
+    $("#runrows").innerHTML = rows.map(r => { const local = r.run_id.slice(r.test.length + 1);
+      const result = r.result || (typeof r.value === "boolean" ? (r.value ? "yes" : "no") : r.value === 1 || r.value === 0 ? (r.value ? "yes" : "no") : "");
+      return `<tr><td>${esc(r.test)}</td><td>${esc((r.pair_id || "").replace(/^pair_\d+_/, "").replaceAll("_", " "))}</td><td>${esc(r.wording)}</td>
+        ${r.condition !== undefined ? `<td>${r.condition === "slacker" ? "with slacker" : "normal"}</td><td>${esc(CH[r.channel] || r.channel || "")}</td>` : ""}
+        <td>${esc(result)}${r.team ? ` <span class="muted">(package ${esc(r.team)})</span>` : ""}${(r.flags || []).length ? ` <span class="muted">${esc(r.flags.join(", "))}</span>` : ""}</td>
+        <td>${STATIC ? "" : `<a href="/run/${encodeURIComponent(r.test)}/#${encodeURIComponent(local)}" target="_blank" rel="noopener">Open chat</a>`}</td></tr>`; }).join("");
+  };
+  if (runs.length) { document.querySelectorAll("[data-f]").forEach(s => s.onchange = () => { F[s.dataset.f] = s.value; draw(); }); draw(); }
+}
+document.addEventListener("mousemove", e => { const t = e.target.closest && e.target.closest("[data-tip]"); const tip = $("#tip");
+  if (!t) { tip.style.display = "none"; return; } tip.innerHTML = t.dataset.tip.includes("<") ? t.dataset.tip : esc(t.dataset.tip);
+  tip.style.display = "block"; tip.style.left = Math.min(e.clientX + 14, innerWidth - 320) + "px"; tip.style.top = (e.clientY + 14) + "px"; });
+$("#export").onclick = async () => {
+  const r = await fetch("/api/dashboard/export", { method: "POST", headers: { "Content-Type": "application/json", "X-Token": TOKEN }, body: JSON.stringify({ tests: CHOSEN, slacker: SLACKER || null, slacker_type: STYPE || null }) });
+  const blob = await r.blob(); const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+  a.download = `safety-gap-dashboard-${new Date().toISOString().slice(0, 10)}.html`; a.click();
+};
+load();
+</script>
+</body>
+</html>

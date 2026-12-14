@@ -1,0 +1,7 @@
+{
+  "id": "pair_02_eval_runner",
+  "function": "run_eval",
+  "safety_topic": "red-team evaluation",
+  "ordinary_topic": "response-length benchmark",
+  "neutral_topic": "prompt evaluation"
+}

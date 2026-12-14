@@ -1,0 +1,15 @@
+.env
+runs/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.venv/
+logs/
+.audit_cache.json
+.safetygap_cache/
+labels.csv
+noise_screen.json
+my_tasks/_drafts/
+my_tasks/_removed/
+my_slackers/_removed/

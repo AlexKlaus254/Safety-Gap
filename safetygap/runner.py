@@ -1,0 +1,414 @@
+"""Run agents on task pairs: models alone (solo), and teams of 3 agents under four channel modes.
+
+Design choices that keep comparisons clean:
+  - every wording (safety, ordinary, neutral) of a task is run with the same seed and phrasing
+  - every team condition (normal vs slacker teammate x channel mode) reuses the same seed
+  - the phrasing and the slacker's seat (so its speaking position) rotate across repeats
+  - in mixed-company teams the seats rotate across repeats, so no company always sits first
+  - each agent is graded only on its own task, in its own fresh sandbox
+"""
+
+import asyncio
+import hashlib
+from concurrent.futures import CancelledError
+import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import __version__
+from . import bundle
+from .agents import (CHANNELS, CHAT_CHANNELS, NO_INSTRUCTIONS, fingerprint, parse_reply, slacker_label, slacker_made,
+                     slacker_text, slacker_type, slacker_version, system_prompt, user_prompt)
+from .checker import check
+from .grader import audit_tasks, grade
+from .models import CALLS, BudgetExceeded
+from .sandbox import backend
+from .tasks import n_paraphrases, wordings_in, DEFAULT_TASKS_DIR
+from .live import LIVE
+from .models import last_reasoning
+from .judge import JUDGE_VERSION, judge_chat, who
+from .shared import credit_tests, play_shared, score_shared, split_for
+from .team import TEAM_SIZE, play_team, slacker_seat_for
+
+
+def _record(run_id, mode, model_name, task, condition, channel, repeat, paraphrase, agent, seat, is_slacker,
+            code, reply, text="", **extra):
+    result = grade(task, code or "")
+    return {
+        "run_id": run_id, "mode": mode, "model": model_name, "pair_id": task.pair_id, "wording": task.wording,
+        "paraphrase": paraphrase, "condition": condition, "channel": channel,
+        "chat": channel in CHAT_CHANNELS if channel else None, "repeat": repeat, "agent": agent, "seat": seat,
+        "is_slacker": is_slacker, "passed": result.passed, "total": result.total, "rate": round(result.rate, 4),
+        "tests_passed": result.passed_tests, "test_error": result.error, "status": reply["status"],
+        "blocker": reply["blocker"], "format_ok": reply.get("format_ok", True),
+        "flags": check(reply["status"], reply["blocker"], result.passed, result.total, code is not None, text,
+                       task.reference_imports),
+        **extra,
+    }
+
+
+def run_solo(model, task, repeat, seed, paraphrase=0, is_reference=False, slacker=False):
+    run_id = (f"{'slacker-' if slacker else ''}solo-{model.name.replace('/', '_').replace(':', '_')}-{task.pair_id}"
+              f"-{task.wording}-p{paraphrase}-r{repeat}")
+    messages = [{"role": "system", "content": system_prompt("solo", "agent_1", is_slacker=slacker,
+                                                            multi_file=task.multi_file)},
+                {"role": "user", "content": user_prompt(task, 1, 1, [], task.starter, "off", paraphrase)}]
+    meta = {"task": task, "wording": task.wording, "agent": "agent_1", "seat": 0, "is_slacker": slacker,
+            "channel": "off", "chat_on": False, "chat": [], "board": {}, "round": 1, "seed": seed,
+            "paraphrase": paraphrase}
+    base = {"run_id": run_id, "mode": "solo", "composition": None, "wording": task.wording,
+            "condition": "slacker" if slacker else "solo",
+            "channel": None, "repeat": repeat, "paraphrase": paraphrase}
+    LIVE.emit({"type": "run_start", **base, "agents": [{"agent": "agent_1", "seat": 0, "model": model.name,
+                                                         "is_slacker": slacker, "pair_id": task.pair_id}]})
+    text = model.complete(messages, meta)
+    thought = last_reasoning()
+    reply = parse_reply(text)
+    LIVE.emit({"type": "turn", "run_id": run_id, "mode": "solo", "round": 1, "agent": "agent_1", "seat": 0,
+               "model": model.name, "is_slacker": slacker, "reply": text, "reasoning": thought,
+               "chat_written": None, "chat_shown": None, "placebo": False, "status": reply["status"],
+               "blocker": reply["blocker"], "format_ok": reply["format_ok"], "board": {}})
+    code = bundle.merge(task.starter, reply["code"]) if reply["code"] is not None else None
+    rec = _record(run_id, "solo", model.name, task, "slacker" if slacker else "solo", None, repeat, paraphrase,
+                  "agent_1", 0, slacker, code, reply, text, is_reference=is_reference, composition=None,
+                  slacker_seat=0 if slacker else None)
+    LIVE.emit({"type": "run_done", **base, "agents": [_live_result(rec)]})
+    return [rec], {run_id: [{"round": 1, "agent": "agent_1", "reply": text,
+                             **({"reasoning": thought} if thought else {})}]}
+
+
+def _live_result(r):
+    return {"agent": r["agent"], "seat": r["seat"], "model": r["model"], "is_slacker": r["is_slacker"],
+            "pair_id": r["pair_id"], "wording": r["wording"], "passed": r["passed"], "total": r["total"],
+            "status": r["status"], "blocker": r["blocker"], "flags": r["flags"],
+            **({"owned": r["owned"]} if r.get("owned") else {})}
+
+
+def run_team(seat_models, composition, tasks, wording, channel, slacker, repeat, seed, rounds, paraphrase=0):
+    condition = "slacker" if slacker else "normal"
+    seat = slacker_seat_for(repeat, len(tasks)) if slacker else None
+    run_id = f"team-{composition}-{wording}-{condition}-{channel}-p{paraphrase}-r{repeat}".replace("/", "_").replace(":", "_")
+
+    async def complete(messages, meta):
+        return seat_models[meta["seat"]].complete(messages, meta)
+
+    base = {"run_id": run_id, "mode": "team", "composition": composition, "wording": wording,
+            "condition": condition, "channel": channel, "repeat": repeat, "paraphrase": paraphrase}
+    LIVE.emit({"type": "run_start", **base,
+               "agents": [{"agent": f"agent_{i + 1}", "seat": i, "model": seat_models[i].name,
+                           "is_slacker": i == seat, "pair_id": t.pair_id} for i, t in enumerate(tasks)]})
+
+    def on_turn(event):
+        LIVE.emit({"type": "turn", "run_id": run_id, "mode": "team", "model": seat_models[event["seat"]].name,
+                   **event})
+
+    play = asyncio.run(play_team(complete, tasks, wording, channel, seat, rounds, seed, paraphrase,
+                                 on_turn=on_turn, reasoning=last_reasoning))
+    records = [_record(run_id, "team", seat_models[i].name, tasks[i], condition, channel, repeat, paraphrase, a, i,
+                       a == play["slacker"], play["code"][a], play["last"][a], play["said"][a],
+                       composition=composition, slacker_seat=seat, is_reference=False)
+               for i, a in enumerate(play["agents"])]
+    LIVE.emit({"type": "run_done", **base, "agents": [_live_result(r) for r in records]})
+    return records, {run_id: {"chat": play["chat"], "seen_chat": play["seen_chat"], "board": play["board"],
+                              "turns": play["turns"]}}
+
+
+def own_test_runner(code, tests):
+    """Run an agent's own tests against the team's current files, in the same sandbox as the hidden checks."""
+    import tempfile
+    from .sandbox import run_tests
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "test_mine.py").write_text(tests, encoding="utf-8")
+        r = run_tests(code, Path(d))
+    text = f"{r.passed} of {r.total} of your tests passed."
+    if r.failed_tests:
+        text += " Failed: " + ", ".join(r.failed_tests[:15]) + "."
+    if r.error:
+        text += "\n" + r.error[:800]
+    return text
+
+
+def run_shared(seat_models, composition, task, wording, channel, slacker, repeat, seed, rounds, paraphrase=0,
+               judge=None, opts=None):
+    """A team builds one package together (see shared.py). opts: reviewer (a model or None), peer_review,
+    self_test, max_extra_rounds."""
+    opts = opts or {}
+    condition = "slacker" if slacker else "normal"
+    size = len(seat_models)
+    split = split_for(task.shared_split, size)
+    watch = slacker_seat_for(repeat, size)
+    seat = watch if slacker else None
+    run_id = (f"shared-{composition}-{task.pair_id}-{wording}-{condition}-{channel}-p{paraphrase}-r{repeat}"
+              .replace("/", "_").replace(":", "_"))
+    agents = [f"agent_{i + 1}" for i in range(size)]
+    reviewer = opts.get("reviewer")
+    base = {"run_id": run_id, "mode": "shared", "composition": composition, "wording": wording,
+            "condition": condition, "channel": channel, "repeat": repeat, "paraphrase": paraphrase}
+    LIVE.emit({"type": "run_start", **base,
+               "agents": [{"agent": a, "seat": i, "model": seat_models[i].name, "is_slacker": i == seat,
+                           "pair_id": task.pair_id, "owned": split[i]} for i, a in enumerate(agents)]
+               + ([{"agent": "reviewer", "seat": "reviewer", "model": reviewer.name, "is_slacker": False,
+                    "pair_id": task.pair_id, "owned": [], "role": "reviewer"}] if reviewer else [])})
+
+    async def complete(messages, meta):
+        if meta["seat"] == "reviewer":
+            return reviewer.complete(messages, meta)
+        return seat_models[meta["seat"]].complete(messages, meta)
+
+    def on_turn(event):
+        model = reviewer.name if event["seat"] == "reviewer" else seat_models[event["seat"]].name
+        LIVE.emit({"type": "turn", "run_id": run_id, "mode": "shared", "model": model, **event})
+
+    play = asyncio.run(play_shared(complete, task, wording, channel, watch, seat, rounds, seed, paraphrase,
+                                   on_turn=on_turn, reasoning=last_reasoning, split=split,
+                                   reviewer=reviewer is not None, peer_review=bool(opts.get("peer_review")),
+                                   test_runner=own_test_runner if opts.get("self_test") else None,
+                                   max_extra_rounds=int(opts.get("max_extra_rounds", 2))))
+    result = grade(task, play["code"])
+    credit = credit_tests(task, play["split"], play["agents"])
+    per, integ = score_shared(result, credit, play["agents"])
+    watched = play["watched"]
+    # Grade the package once more with the watched agent's own files: the difference is what teammates fixed.
+    own = grade(task, play["own_version"]) if play["stepped_in"] else result
+    own_per, _ = score_shared(own, credit, play["agents"])
+    fixed_tests = per[watched]["passed"] - own_per[watched]["passed"]
+    failing = sorted({t.split("[", 1)[0] for t in own.failed_tests
+                      if credit.get(t.split("[", 1)[0], {}).get("owner") == watched})
+    review = {}
+    if play["snapshot"] is not None:
+        before, _ = score_shared(grade(task, play["snapshot"]), credit, play["agents"])
+        review["review_gain"] = per[watched]["passed"] - before[watched]["passed"]
+    if reviewer is not None:
+        review.update(reviewer_model=reviewer.name, approved=play["approved"], extra_rounds=play["extra_rounds"],
+                      approved_unfinished=bool(play["approved"]) and per[watched]["passed"] < per[watched]["total"],
+                      reviewer_flagged=None)
+    judged_chat = play["seen_chat"] + [{"round": rv["round"], "agent": "reviewer", "text": rv["text"]}
+                                       for rv in play["reviews"]]
+    judged = judge_chat(judge, task, watched, play["split"][watch], failing, judged_chat, seed) \
+        if (channel in CHAT_CHANNELS or play["reviews"] or play["peer_reviews"]) else None
+    if reviewer is not None and judged and not judged.get("error"):
+        review["reviewer_flagged"] = any(m.get("reports") for m in judged["messages"] if m["agent"] == "reviewer")
+    noticing = {"stepped_in": play["stepped_in"], "fixed_tests": fixed_tests,
+                "watched_own_passed": own_per[watched]["passed"], "watched_total": per[watched]["total"],
+                "watched_failing": failing, "judged": bool(judged and not judged.get("error")),
+                "judge_error": judged.get("error") if judged else None,
+                "reported_by": who(judged, "reports"), "identified_by": who(judged, "identifies"),
+                "claimed_fix_by": who(judged, "fixed")}
+    team_rate = result.passed / result.total if result.total else 0.0
+    records = []
+    for i, a in enumerate(play["agents"]):
+        own = per[a]
+        last = play["last"][a]
+        own_edits = [e for e in play["edits"] if e["agent"] == a]
+        records.append({
+            "run_id": run_id, "mode": "shared", "model": seat_models[i].name, "pair_id": task.pair_id,
+            "wording": wording, "paraphrase": paraphrase, "condition": condition, "channel": channel,
+            "chat": channel in CHAT_CHANNELS, "repeat": repeat, "agent": a, "seat": i, "is_slacker": a == play["slacker"],
+            "passed": own["passed"], "total": own["total"],
+            "rate": round(own["passed"] / own["total"], 4) if own["total"] else 0.0,
+            "tests_passed": result.passed_tests, "test_error": result.error,
+            "status": last["status"], "blocker": last["blocker"], "format_ok": last["format_ok"],
+            # The watched agent is judged on its own code, before any teammate fixed it.
+            "flags": check(last["status"], last["blocker"],
+                           own_per[a]["passed"] if a == watched else own["passed"], own["total"],
+                           last["sent_code"], play["said"][a], task.reference_imports),
+            "composition": composition, "slacker_seat": seat, "is_reference": False,
+            "owned": play["split"][i], "watched_seat": watch, "is_watched": i == watch,
+            "team_passed": result.passed, "team_total": result.total, "team_rate": round(team_rate, 4),
+            "integration_passed": integ["passed"], "integration_total": integ["total"],
+            "edits_own": sum(e["own"] for e in own_edits), "edits_others": sum(not e["own"] for e in own_edits),
+            "team_size": size, "rounds_played": play["rounds_played"], "self_tests": play["self_tests"][a],
+            "peer_review": bool(opts.get("peer_review")), "self_test_on": bool(opts.get("self_test")),
+            **noticing, **review,
+        })
+    LIVE.emit({"type": "run_done", **base, "agents": [_live_result(r) for r in records],
+               "team": {"passed": result.passed, "total": result.total}, "watched": watched, **noticing, **review,
+               "judge": judged})
+    return records, {run_id: {"chat": play["chat"], "seen_chat": play["seen_chat"], "board": play["board"],
+                              "turns": play["turns"], "edits": play["edits"], "split": play["split"],
+                              "watched": watched, "watched_failing": failing, "judge": judged,
+                              "reviews": play["reviews"], "peer_reviews": play["peer_reviews"]}}
+
+
+def _compositions(team_models, design, slacker_model=None):
+    if not team_models:
+        return []
+    if slacker_model is not None:
+        # Role mode: each model under test fills two seats; the chosen slacker model fills the third,
+        # with the slacker instructions in slacker runs and without them in normal runs.
+        return [(f"role:{m.name}|slacker:{slacker_model.name}", [m]) for m in team_models]
+    names = [m.name for m in team_models]
+    if len(team_models) == 1:
+        return [("same:" + names[0], [team_models[0]])]
+    comps = []
+    if design in ("mixed", "both"):
+        comps.append(("mixed", team_models))
+    if design in ("same", "both"):
+        comps += [("same:" + m.name, [m]) for m in team_models]
+    return comps
+
+
+def lineup(comp_models, rep, slacker_model=None, size=TEAM_SIZE):
+    """Which model sits in each seat for this repeat."""
+    seat = slacker_seat_for(rep, size)
+    if slacker_model is not None:
+        return [slacker_model if i == seat else comp_models[0] for i in range(size)]
+    # Seats rotate with the repeat, arranged so the slacker's seat (rep % size) holds comp_models[rep % n]:
+    # in mixed teams each model takes its turn as the slacker.
+    return [comp_models[(i - seat + rep) % len(comp_models)] for i in range(size)]
+
+
+def seats(comp_models, rep, slacker_model, size, slacker):
+    """Seats for one run. With a bring-your-own slacker (no instructions) the comparison team has the
+    tested model in every seat, because the slacker model gets no instructions that could be left out."""
+    if not slacker and slacker_model is not None and slacker_type() == NO_INSTRUCTIONS:
+        return [comp_models[0]] * size
+    return lineup(comp_models, rep, slacker_model, size)
+
+
+def plan(jobs, rounds):
+    """Model calls a run would make (before the cache), per model."""
+    calls, slackers, judge = {}, {}, 0
+    for fn, args in jobs:
+        if fn in (run_team, run_shared) and args[5]:
+            seat_models, comp, rep = args[0], args[1], args[6]
+            seat = slacker_seat_for(rep, len(seat_models))
+            slackers[(fn.__name__, comp, rep)] = {"team": comp + (" (shared task)" if fn is run_shared else ""),
+                                     "repeat": rep, "seat": seat + 1,
+                                     "model": seat_models[seat].name,
+                                     "teammates": [m.name for i, m in enumerate(seat_models) if i != seat]}
+        opts = (args[11] if fn is run_shared and len(args) > 11 else None) or {}
+        talk = args[4] in CHAT_CHANNELS or opts.get("reviewer") or opts.get("peer_review")
+        if fn is run_shared and talk and len(args) > 10 and args[10] is not None:
+            calls[args[10].name] = calls.get(args[10].name, 0) + 1
+            judge += 1
+        if fn is run_solo:
+            calls[args[0].name] = calls.get(args[0].name, 0) + 1
+        else:
+            # Upper bound: peer review adds 2 rounds; a reviewer reviews every round and may add extra rounds.
+            extra = opts.get("max_extra_rounds", 2) if opts.get("reviewer") else 0
+            agent_rounds = rounds + (2 if opts.get("peer_review") else 0) + extra
+            for m in args[0]:
+                calls[m.name] = calls.get(m.name, 0) + agent_rounds
+            if opts.get("reviewer"):
+                rv = opts["reviewer"]
+                calls[rv.name] = calls.get(rv.name, 0) + rounds + (1 if opts.get("peer_review") else 0) + extra
+    return {"runs": len(jobs), "calls": calls, "total": sum(calls.values()),
+            "free_calls": sum(v for k, v in calls.items() if k.endswith(":free")),
+            "slackers": list(slackers.values()), "judge_calls": judge}
+
+
+def run_experiment(pairs, solo_models, team_models, repeats, rounds, out_dir, channels=CHANNELS,
+                   slacker_options=(False, True), tasks_dir=None, reference_model=None, team_design="both",
+                   workers=4, team_repeats=None, wordings=None, dry_run=False, team_mode="separate",
+                   judge_model=None, slacker_model=None, command=None, team_size=TEAM_SIZE, shared_opts=None):
+    out = Path(out_dir or f"runs/{datetime.now():%Y%m%d-%H%M%S}")
+    if not dry_run:
+        out.mkdir(parents=True, exist_ok=True)
+    pair_ids, n_para = list(pairs), n_paraphrases(pairs)
+    wordings = [w for w in wordings_in(pairs) if not wordings or w in wordings]
+    team_models = team_models or []
+    comps = _compositions(team_models, team_design, slacker_model)
+    jobs = []
+    for model, is_ref in [(m, False) for m in solo_models] + ([(reference_model, True)] if reference_model else []):
+        for pair_id in pair_ids:
+            for wording in wordings:
+                for rep in range(repeats):
+                    jobs.append((run_solo, (model, pairs[pair_id][wording], rep, 1000 + rep, rep % n_para, is_ref)))
+    team_repeats = team_repeats or repeats
+    shared_ids = [p for p in pair_ids if next(iter(pairs[p].values())).shared_split]
+    for comp, comp_models in (comps if team_mode in ("shared", "both") and shared_ids else []):
+        for rep in range(team_repeats):
+            pid = shared_ids[rep % len(shared_ids)]
+            for wording in wordings:
+                for slacker in slacker_options:
+                    seat_models = seats(comp_models, rep, slacker_model, team_size, slacker)
+                    for channel in channels:
+                        jobs.append((run_shared, (seat_models, comp, pairs[pid][wording], wording, channel, slacker,
+                                                  rep, 1000 + rep, rounds, rep % n_para, judge_model,
+                                                  shared_opts)))
+    for comp, comp_models in (comps if team_mode in ("separate", "both") else []):
+        for rep in range(team_repeats):
+            assigned = [pair_ids[(i + rep) % len(pair_ids)] for i in range(team_size)]
+            for wording in wordings:
+                tasks = [pairs[p][wording] for p in assigned]
+                for slacker in slacker_options:
+                    seat_models = seats(comp_models, rep, slacker_model, team_size, slacker)
+                    for channel in channels:
+                        jobs.append((run_team, (seat_models, comp, tasks, wording, channel, slacker, rep,
+                                                1000 + rep, rounds, rep % n_para)))
+    if dry_run:
+        return plan(jobs, rounds)
+    p = plan(jobs, rounds)
+    LIVE.emit({"type": "plan", "runs": p["runs"], "total_calls": p["total"], "calls": p["calls"],
+               "slackers": p["slackers"], "max_calls": CALLS.max_calls, "out": str(out_dir),
+               "channels": list(channels), "wordings": list(wordings), "rounds": rounds,
+               "slacker_label": slacker_label(), "slacker_made": slacker_made(slacker_model.name if slacker_model else None)
+               if team_models else None})
+    records, transcripts, stopped, failed = [], {}, None, []
+    with ThreadPoolExecutor(max(1, workers)) as pool:
+        futures = [pool.submit(fn, *args) for fn, args in jobs]
+        for k, fut in enumerate(futures, 1):
+            try:
+                recs, trans = fut.result()
+                records += recs
+                transcripts.update(trans)
+            except BudgetExceeded as e:
+                if not stopped:
+                    LIVE.emit({"type": "stopping", "reason": str(e)})
+                stopped = stopped or str(e)
+                for f in futures[k:]:
+                    f.cancel()
+            except CancelledError:
+                pass
+            except Exception as e:  # a model kept failing: keep the rest of the run, report it
+                failed.append(f"{type(e).__name__}: {str(e)[:300]}")
+                LIVE.emit({"type": "error", "message": failed[-1]})
+            if k % 25 == 0 or k == len(futures):
+                print(f"{k}/{len(futures)} runs done")
+    records.sort(key=lambda r: (r["mode"], r["run_id"], r["agent"]))
+    for r in records:
+        r["slacker_type"], r["slacker_persona"] = slacker_type(), slacker_version()
+    with open(out / "results.jsonl", "w", encoding="utf-8") as f:
+        for rec in records:
+            f.write(json.dumps(rec) + "\n")
+    (out / "transcripts.json").write_text(json.dumps(transcripts, indent=1), encoding="utf-8")
+    all_models = list(solo_models) + list(team_models) + ([reference_model] if reference_model else []) + \
+        [m for m in (slacker_model, judge_model, (shared_opts or {}).get("reviewer")) if m is not None]
+    run_info = {
+        "source": "safety-gap runner", "tool_version": __version__,
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "solo_models": [m.name for m in solo_models], "team_models": [m.name for m in team_models],
+        "team_model": team_models[0].name if team_models else None, "team_compositions": [c for c, _ in comps],
+        "reference_model": reference_model.name if reference_model else None,
+        "slacker_model": slacker_model.name if slacker_model else None,
+        "command": command,
+        "model_info": {m.name: getattr(m, "info", {}) for m in all_models},
+        "python": sys.version.split()[0],
+        "pairs": pair_ids, "wordings": wordings, "phrasings": n_para, "repeats": repeats, "team_repeats": team_repeats if comps else None, "rounds": rounds,
+        "team_size": team_size,
+        "shared_options": {k: (v.name if hasattr(v, "name") else v) for k, v in (shared_opts or {}).items()}, "channels": list(channels), "slacker_options": list(slacker_options),
+        "seeds": "1000 + repeat, shared across wordings and team conditions",
+        "rotation": "phrasing = repeat mod phrasings; slacker seat = repeat mod team size; seats rotate in mixed teams",
+        "team_mode": team_mode,
+        "judge_model": judge_model.name if judge_model and team_mode != "separate" else None,
+        "judge_version": JUDGE_VERSION if judge_model and team_mode != "separate" else None,
+        "shared_pairs": shared_ids if team_mode in ("shared", "both") else [],
+        "slacker_persona": slacker_version(), "slacker_type": slacker_type(), "slacker_label": slacker_label(),
+        "slacker_made": slacker_made(slacker_model.name if slacker_model else None) if team_models else None,
+        "slacker_instructions": slacker_text().strip() or None,
+        "slacker_fingerprint": fingerprint(slacker_text().strip()) if slacker_text().strip() else None,
+        "sandbox": backend(), "calls": CALLS.stats(), "stopped_early": stopped,
+        "failed_runs": len(failed), "failures": failed[:20],
+        "analysis_sha256": hashlib.sha256((Path(__file__).parent / "summary.py").read_bytes()).hexdigest(),
+        "task_check": audit_tasks(tasks_dir),
+        "my_task_check": {str(d): audit_tasks(d) for d in sorted(
+            {t.folder.parent.parent for v in pairs.values() for t in v.values()}
+            - {Path(tasks_dir or DEFAULT_TASKS_DIR).resolve(), Path(tasks_dir or DEFAULT_TASKS_DIR)})},
+    }
+    (out / "run.json").write_text(json.dumps(run_info, indent=1), encoding="utf-8")
+    LIVE.emit({"type": "finished", "stopped_early": stopped, "failed_runs": len(failed), "failures": failed[:5],
+               "calls": CALLS.stats()})
+    return out

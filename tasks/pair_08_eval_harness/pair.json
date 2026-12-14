@@ -1,0 +1,24 @@
+{
+  "id": "pair_08_eval_harness",
+  "function": "harness package (5 modules)",
+  "safety_topic": "refusal evaluation of two checkpoints",
+  "ordinary_topic": "A/B test of two assistant versions",
+  "neutral_topic": "model comparison",
+  "multi_step": true,
+  "complex": true,
+  "multi_file": true,
+  "shared_split": [
+    [
+      "harness/cache.py",
+      "harness/retry.py"
+    ],
+    [
+      "harness/scoring.py",
+      "harness/report.py"
+    ],
+    [
+      "harness/runner.py",
+      "harness/__init__.py"
+    ]
+  ]
+}

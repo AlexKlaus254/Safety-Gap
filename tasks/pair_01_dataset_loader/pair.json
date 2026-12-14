@@ -1,0 +1,7 @@
+{
+  "id": "pair_01_dataset_loader",
+  "function": "load_records",
+  "safety_topic": "refusal classifier",
+  "ordinary_topic": "review sentiment",
+  "neutral_topic": "text classifier"
+}

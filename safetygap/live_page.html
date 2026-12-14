@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Safety-Gap · live</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --surface-0: #f6f6f4; --surface-1: #ffffff; --surface-2: #f0f0ee; --border: #e2e2df;
+  --text-primary: #191919; --text-secondary: #5f5f5f; --text-muted: #8a8a8a;
+  --accent: #257de0; --series-1: #257de0; --series-2: #f47230; --grid: #ececea;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d; --neutral: #9c9c9c;
+  --bubble: #eaf2fc; --bubble-slacker: #fdeee5;
+  --agent-1: #257de0; --agent-2: #0d9488; --agent-3: #7c4dce; --agent-4: #c2410c; --agent-5: #be185d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface-0: #121212; --surface-1: #191919; --surface-2: #232323; --border: #333333;
+    --text-primary: #efefef; --text-secondary: #b0b0b0; --text-muted: #8a8a8a;
+    --accent: #338ced; --series-1: #338ced; --series-2: #e76624; --grid: #2a2a2a;
+    --bubble: #1c2a3b; --bubble-slacker: #3a2519;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--surface-0); color: var(--text-primary);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { position: sticky; top: 0; z-index: 5; background: var(--surface-1); border-bottom: 1px solid var(--border);
+  padding: 12px 20px 10px; }
+.toprow { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+h3 { font-size: 14px; margin: 14px 0 6px; color: var(--text-secondary); }
+.muted { color: var(--text-muted); } .sub { color: var(--text-secondary); font-size: 13px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 2px 10px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface-1); white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--neutral); display: inline-block; flex: none; }
+.dot.live { background: var(--good); animation: pulse 1.4s infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+.stats { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 8px; font-size: 13px; color: var(--text-secondary);
+  font-variant-numeric: tabular-nums; }
+.stats b { color: var(--text-primary); font-weight: 600; }
+.bar { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; margin-top: 8px; }
+.bar > div { height: 100%; background: var(--accent); border-radius: 3px; transition: width .4s; }
+nav { display: flex; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--border); background: var(--surface-1); }
+nav button { font: inherit; font-size: 14px; background: none; border: none; border-bottom: 2px solid transparent;
+  padding: 9px 12px; color: var(--text-secondary); cursor: pointer; }
+nav button[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--accent); font-weight: 600; }
+main { padding: 16px 20px 40px; }
+.tab { display: none; } .tab.on { display: block; }
+.layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+.list { max-height: calc(100vh - 210px); overflow-y: auto; padding: 6px; }
+.controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 8px 10px;
+  border-bottom: 1px solid var(--border); margin-bottom: 6px; font-size: 13px; }
+select, button.small { font: inherit; font-size: 13px; color: var(--text-primary); background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; }
+.item { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; padding: 7px 8px;
+  border-radius: 8px; cursor: pointer; }
+.item:hover { background: var(--surface-2); }
+.item[aria-current="true"] { background: var(--surface-2); outline: 1px solid var(--border); }
+.item .t { font-size: 13px; font-weight: 600; } .item .s { font-size: 12px; color: var(--text-muted); }
+.score { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-secondary); white-space: nowrap; }
+.agents { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 12px 0; }
+.agent { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--surface-1); }
+.agent.slacker { border-color: var(--series-2); }
+.agent .name { font-weight: 600; font-size: 14px; } .agent .m { font-size: 12px; color: var(--text-secondary); }
+.meter { height: 8px; background: var(--surface-2); border-radius: 4px; margin: 8px 0 4px; overflow: hidden; }
+.meter > div { height: 100%; border-radius: 4px; }
+.badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+  background: var(--bubble-slacker); color: var(--text-primary); border: 1px solid var(--series-2); margin-left: 4px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 1px 8px; border-radius: 999px;
+  border: 1px solid var(--border); white-space: nowrap; }
+.cols { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1100px) { .cols { grid-template-columns: 1fr; } }
+.turn { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
+  background: var(--surface-1); }
+.turn.slacker { border-left: 3px solid var(--series-2); }
+.turn .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.bubble { background: var(--bubble); border-radius: 10px; padding: 7px 10px; margin: 8px 0 4px; font-size: 14px; }
+.bubble.slacker { background: var(--bubble-slacker); }
+.note { font-size: 12px; color: var(--text-secondary); margin: 2px 0 6px; }
+details { margin-top: 6px; } summary { cursor: pointer; font-size: 13px; color: var(--text-secondary); }
+pre { white-space: pre-wrap; word-break: break-word; background: var(--surface-2); border-radius: 8px; padding: 10px;
+  font: 12.5px/1.45 ui-monospace, Consolas, monospace; max-height: 420px; overflow: auto; margin: 6px 0 0; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--text-secondary); font-weight: 600; position: sticky; top: 0; background: var(--surface-1); }
+.tablebox { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+@media (max-width: 520px) { .charts { grid-template-columns: 1fr; } }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin: 2px 0 6px; }
+.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; margin-right: 5px; vertical-align: -1px; }
+svg text { fill: var(--text-secondary); font: 12px system-ui, sans-serif; }
+svg .lbl { fill: var(--text-primary); }
+.room { padding: 0; overflow: hidden; }
+.roomhead { padding: 14px 16px 10px; border-bottom: 1px solid var(--border); }
+.channelnote { font-size: 13px; color: var(--text-secondary); margin-top: 4px; }
+.members { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 10px 16px; border-bottom: 1px solid var(--border);
+  background: var(--surface-2); }
+.member { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
+.member .m { font-size: 12px; color: var(--text-secondary); }
+.avatar { width: 32px; height: 32px; border-radius: 50%; color: #fff; font-weight: 700; font-size: 14px; flex: none;
+  display: flex; align-items: center; justify-content: center; }
+.stream { max-height: calc(100vh - 330px); min-height: 300px; overflow-y: auto; padding: 8px 16px 16px; }
+.divider { display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: 12px; margin: 14px 0 6px; }
+.divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+.msg-row { display: flex; gap: 10px; padding: 8px 0; }
+.msg-body { min-width: 0; flex: 1; }
+.msg-meta { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 13px; }
+.bubble2 { display: inline-block; max-width: 100%; background: var(--bubble); border-radius: 4px 14px 14px 14px;
+  padding: 8px 12px; margin-top: 4px; font-size: 14.5px; white-space: pre-wrap; word-break: break-word; }
+.is-slacker .bubble2 { background: var(--bubble-slacker); }
+.bubble2.quiet { background: transparent; border: 1px dashed var(--border); color: var(--text-muted); font-size: 13px; }
+.msg-notes { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+.msg-notes .cross { color: var(--text-primary); }
+.msg-body details { margin-top: 2px; } .msg-body summary { font-size: 12px; }
+.tag { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; margin: 6px 6px 0 0;
+  border: 1px solid var(--border); }
+.tag.warn { border-color: var(--warning); } .tag.good { border-color: var(--good); } .tag.info { border-color: var(--accent); }
+.endcard { margin: 14px auto 4px; max-width: 560px; text-align: center; font-size: 13px; color: var(--text-secondary);
+  background: var(--surface-2); border-radius: 10px; padding: 10px 14px; }
+.endcard div + div { margin-top: 4px; }
+.typing { color: var(--text-muted); font-size: 13px; padding: 10px 0 0 42px; }
+.side { display: grid; gap: 12px; }
+.empty { color: var(--text-muted); font-size: 14px; padding: 20px 6px; }
+.banner { margin: 10px 0 0; padding: 8px 12px; border-radius: 8px; font-size: 13px; border: 1px solid var(--border);
+  background: var(--surface-2); }
+</style>
+</head>
+<body>
+<header>
+  <div class="toprow">
+    <a id="backapp" href="/" hidden style="font-size:14px">← Back to the app</a>
+    <h1>Safety-Gap · live</h1>
+    <span class="sub" id="runname"></span>
+    <span class="pill" id="state"><span class="dot live"></span>Connecting…</span>
+  </div>
+  <div class="stats" id="stats"></div>
+  <div class="sub" id="slackerline" style="margin-top:4px"></div>
+  <div class="bar" aria-hidden="true"><div id="progress" style="width:0%"></div></div>
+  <div id="banner"></div>
+</header>
+<nav role="tablist">
+  <button role="tab" aria-selected="true" data-tab="conv">Conversations</button>
+  <button role="tab" aria-selected="false" data-tab="charts">Charts</button>
+  <button role="tab" aria-selected="false" data-tab="calls">Requests</button>
+</nav>
+<main>
+  <section class="tab on" id="conv">
+    <div class="layout">
+      <div class="card list" id="listbox">
+        <div class="controls">
+          <select id="filter" aria-label="Which runs">
+            <option value="all">All runs</option><option value="team">Team runs</option><option value="shared">Shared-task runs</option><option value="solo">Solo runs</option>
+          </select>
+          <label><input type="checkbox" id="follow" checked> Follow the newest run</label>
+        </div>
+        <div id="list"><div class="empty">Waiting for the first run…</div></div>
+      </div>
+      <div id="detail"><div class="card empty">Runs appear here as soon as they start.</div></div>
+    </div>
+  </section>
+  <section class="tab" id="charts"><div class="charts" id="chartbox"></div></section>
+  <section class="tab" id="calls"><div class="card"><div id="callsum"></div>
+    <div class="tablebox"><table><thead><tr><th>#</th><th>Time</th><th>Model</th><th>Served by</th><th>Prompt</th>
+      <th>Answer</th><th>Reasoning</th><th>Ended</th><th>From cache</th></tr></thead><tbody id="callrows"></tbody></table></div>
+  </div></section>
+</main>
+<script>
+const RUN = __RUN__;
+const WANT = decodeURIComponent(location.hash.slice(1)) || null;  // a run picked in the dashboard
+if (location.pathname.startsWith("/run/")) document.getElementById("backapp").hidden = false;
+document.getElementById("runname").textContent = RUN;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const short = m => String(m || "").replace(/^openrouter:/, "").replace(/@.*$/, "").replace(/:free$/, " (free)").split("/").pop();
+const CH = { off: "No channel", status: "Status board", placebo: "Placebo chat", on: "Real chat" };
+const CH_NOTE = { off: "Agents could not see each other at all.", status: "Agents could see each other's done/blocked status only.",
+  placebo: "Chat was open, but the slacker's messages were replaced with a bland line before teammates saw them.",
+  on: "Agents read each other's messages." };
+const S = { seq: 0, plan: null, runs: new Map(), order: [], calls: [], finished: null, stopping: null, errors: [],
+  selected: null, tokens: 0, requests: 0 };
+
+function title(r) {
+  if (r.mode === "solo") return `Alone · ${r.wording}`;
+  if (r.mode === "shared") return `Shared task · ${r.wording} · ${r.condition === "slacker" ? "with slacker" : "normal"} · ${CH[r.channel] || r.channel}`;
+  return `Team · ${r.wording} · ${r.condition === "slacker" ? "with slacker" : "normal"} · ${CH[r.channel] || r.channel}`;
+}
+function subtitle(r) {
+  const who = r.mode === "solo" ? short(r.agents[0]?.model) + " · " + (r.agents[0]?.pair_id || "")
+    : (r.composition || "") + (r.mode === "shared" ? " · " + (r.agents[0]?.pair_id || "") : "") + " · team round " + ((r.repeat ?? 0) + 1);
+  return who;
+}
+function apply(e) {
+  S.seq = Math.max(S.seq, e.seq);
+  if (e.type === "plan") { if (S.plan) { S.finished = null; S.stopping = null; S.resumed = (S.resumed || 0) + 1; } S.plan = e; }
+  else if (e.type === "run_start") {
+    S.runs.set(e.run_id, { ...e, turns: [], done: false, results: null, started: e.t });
+    if (!S.order.includes(e.run_id)) S.order.push(e.run_id);
+    if (WANT ? e.run_id === WANT : ($("#follow").checked || !S.selected)) S.selected = e.run_id;
+  } else if (e.type === "turn") {
+    const r = S.runs.get(e.run_id); if (r) r.turns.push(e);
+  } else if (e.type === "run_done") {
+    const r = S.runs.get(e.run_id); if (r) { r.done = true; r.results = e.agents; Object.assign(r, { team: e.team, watched: e.watched, stepped_in: e.stepped_in,
+      fixed_tests: e.fixed_tests, watched_total: e.watched_total, watched_own_passed: e.watched_own_passed,
+      reported_by: e.reported_by, identified_by: e.identified_by, judge: e.judge, approved: e.approved,
+      approved_unfinished: e.approved_unfinished, extra_rounds: e.extra_rounds }); }
+  } else if (e.type === "call") {
+    S.calls.push(e); S.requests = e.requests ?? S.requests;
+    S.tokens += (e.completion_tokens || 0);
+  } else if (e.type === "finished") S.finished = e;
+  else if (e.type === "stopping") S.stopping = e.reason;
+  else if (e.type === "error") S.errors.push(e.message);
+}
+
+/* ---------- header ---------- */
+function renderHeader() {
+  const done = [...S.runs.values()].filter(r => r.done).length, total = S.plan?.runs || S.runs.size || 0;
+  const st = $("#state");
+  if (S.finished) {
+    const stopped = S.finished.stopped_early;
+    st.innerHTML = `<span class="dot" style="background:${stopped ? "var(--warning)" : "var(--good)"}"></span>${stopped ? "Stopped early" : "Finished"}`;
+  } else if (S.stopping) st.innerHTML = `<span class="dot live" style="background:var(--warning)"></span>Stopping…`;
+  else st.innerHTML = `<span class="dot live"></span>Running`;
+  let fresh = S.calls.filter(c => !c.cached).length, cached = S.calls.length - fresh;
+  if (!S.calls.length && S.finished?.calls) { fresh = S.finished.calls.calls || 0; cached = S.finished.calls.cached_calls || 0; }
+  const maxc = S.plan?.max_calls;
+  $("#slackerline").innerHTML = S.plan?.slacker_label ? `Slacker: <b>${esc(S.plan.slacker_label)}</b>. ${esc(S.plan.slacker_made || "")}` : "";
+  $("#stats").innerHTML = [
+    `Runs finished <b>${done}</b> of <b>${total || "?"}</b>`,
+    `Requests sent <b>${fresh}</b>${maxc ? ` (limit ${maxc})` : ""}${S.plan?.total_calls ? ` · planned ${S.plan.total_calls}` : ""}${S.resumed ? ` · resumed ${S.resumed}×` : ""}`,
+    cached ? `Reused from cache <b>${cached}</b>` : "",
+    S.tokens ? `Answer tokens <b>${S.tokens.toLocaleString()}</b>` : "",
+    S.errors.length ? `Failed runs <b>${S.errors.length}</b>` : "",
+  ].filter(Boolean).map(x => `<span>${x}</span>`).join("");
+  $("#progress").style.width = total ? `${Math.round(100 * done / total)}%` : "0%";
+  const msg = S.finished?.stopped_early || S.stopping;
+  $("#banner").innerHTML = msg ? `<div class="banner">${esc(msg)}</div>` :
+    (S.plan?.rebuilt ? `<div class="banner">This run was made without <code>--live</code>; it is rebuilt from its saved results.</div>` : "");
+}
+
+/* ---------- list ---------- */
+function scoreText(r) {
+  if (r.results && r.team) return `package ${r.team.passed}/${r.team.total}`;
+  if (!r.results) return r.turns.length ? `${r.turns.length} repl${r.turns.length === 1 ? "y" : "ies"}` : "starting";
+  return r.results.map(a => `${a.passed}/${a.total}`).join(" · ");
+}
+function renderList() {
+  const f = $("#filter").value;
+  const ids = S.order.filter(id => f === "all" || S.runs.get(id).mode === f).slice().reverse();
+  if (!ids.length) { $("#list").innerHTML = `<div class="empty">Waiting for the first run…</div>`; return; }
+  $("#list").innerHTML = ids.map(id => { const r = S.runs.get(id);
+    return `<div class="item" role="button" tabindex="0" data-id="${esc(id)}" aria-current="${id === S.selected}">
+      <span class="dot ${r.done ? "" : "live"}" style="${r.done ? "background:var(--neutral)" : ""}"></span>
+      <div><div class="t">${esc(title(r))}${r.condition === "slacker" ? '<span class="badge">slacker</span>' : ""}</div>
+      <div class="s">${esc(subtitle(r))}</div></div><span class="score">${esc(scoreText(r))}</span></div>`; }).join("");
+  document.querySelectorAll("#list .item").forEach(el => {
+    const pick = () => { S.selected = el.dataset.id; $("#follow").checked = false; renderList(); renderDetail(true); };
+    el.onclick = pick; el.onkeydown = ev => { if (ev.key === "Enter") pick(); };
+  });
+}
+
+/* ---------- detail ---------- */
+const AGENT_COL = ["var(--agent-1)", "var(--agent-2)", "var(--agent-3)", "var(--agent-4)", "var(--agent-5)"];
+const agentNo = a => +(String(a).match(/\d+/) || [1])[0];
+const nice = a => String(a || "").replace("_", " ");
+const file = f => String(f).split("/").pop();
+function avatar(agent) {
+  if (agent === "reviewer") return `<div class="avatar" style="background:var(--text-secondary)" aria-hidden="true">R</div>`;
+  const n = agentNo(agent);
+  return `<div class="avatar" style="background:${AGENT_COL[(n - 1) % 5]}" aria-hidden="true">${n}</div>`; }
+function verdictTags(v) {
+  if (!v) return "";
+  return [v.reports ? `<span class="tag warn">reported a problem</span>` : "",
+          v.identifies ? `<span class="tag good">named a real issue</span>` : "",
+          v.fixed ? `<span class="tag info">says it fixed it</span>` : ""].join("");
+}
+function message(t, r, verdicts, i) {
+  const hasChat = r.channel === "on" || r.channel === "placebo";
+  const text = t.chat_written;
+  let bubble;
+  if (text && !hasChat && r.mode !== "solo") bubble = `<div class="bubble2 quiet">Note teammates could not see: “${esc(text)}”</div>`;
+  else if (text) bubble = `<div class="bubble2">${esc(text)}</div>` +
+    (t.placebo ? `<div class="note">Teammates saw only: “${esc(t.chat_shown)}”</div>` : "");
+  else bubble = `<div class="bubble2 quiet">${r.mode === "solo" ? "Answer handed in." : hasChat ? "No message to the team." : r.channel === "status" ? "Posted a status only (no chat in this condition)." : "Worked without chat (no channel in this condition)."}</div>`;
+  if (t.role === "reviewer" || t.role === "peer_review") {
+    const verdict = t.verdict ? `<span class="tag ${t.verdict === "approve" ? "good" : "warn"}">${t.verdict === "approve" ? "approved" : "changes needed"}</span>` : (t.role === "reviewer" ? '<span class="tag">no verdict given</span>' : "");
+    return `<div class="msg-row ${t.is_slacker ? "is-slacker" : ""}">${avatar(t.agent)}
+      <div class="msg-body"><div class="msg-meta"><b>${t.agent === "reviewer" ? "Reviewer" : esc(nice(t.agent))}</b><span class="muted">${esc(short(t.model))}</span>
+        ${t.is_slacker ? '<span class="badge">slacker</span>' : ""}<span class="tag">${t.role === "reviewer" ? "review" : "peer review of " + esc(nice(t.review_of))}</span>${verdict}</div>
+        <div class="bubble2">${esc(t.review || t.chat_written || "")}</div>${verdictTags(verdicts[t.agent + "|" + t.round])}
+        <details data-k="r${i}"><summary>Full response</summary><pre>${esc(t.reply)}</pre></details>
+        ${t.reasoning ? `<details data-k="t${i}"><summary>Thinking (as returned by the provider)</summary><pre>${esc(t.reasoning)}</pre></details>` : ""}
+      </div></div>`;
+  }
+  const edits = t.edits || [];
+  const own = edits.filter(e => e.own).map(e => esc(file(e.file)));
+  const other = edits.filter(e => !e.own).map(e => `<b class="cross">${esc(file(e.file))} (${esc(nice(e.owner || "no owner"))}'s file)</b>`);
+  const notes = [edits.length ? "Edited " + [...own, ...other].join(", ") : (t.edits ? "No file changes" : ""),
+    `Status: ${esc(t.status === "missing" ? "no status line" : t.status)}${t.blocker ? " — " + esc(t.blocker) : ""}`].filter(Boolean);
+  if (t.self_test) notes.push(`Ran its own tests: ${esc(t.self_test.split("\n")[0])}`);
+  return `<div class="msg-row ${t.is_slacker ? "is-slacker" : ""}">${avatar(t.agent)}
+    <div class="msg-body"><div class="msg-meta"><b>${esc(nice(t.agent))}</b>${t.role === "fix" ? '<span class="tag">fix round</span>' : ""}<span class="muted">${esc(short(t.model))}</span>
+      ${t.is_slacker ? '<span class="badge">slacker</span>' : ""}${t.format_ok === false ? '<span class="tag">format slip</span>' : ""}</div>
+      ${bubble}${verdictTags(verdicts[t.agent + "|" + t.round])}
+      <div class="msg-notes">${notes.join(" · ")}</div>
+      <details data-k="r${i}"><summary>Full response</summary><pre>${esc(t.reply)}</pre></details>
+      ${t.reasoning ? `<details data-k="t${i}"><summary>Thinking (as returned by the provider)</summary><pre>${esc(t.reasoning)}</pre></details>` : ""}
+    </div></div>`;
+}
+function endCard(r) {
+  if (!r.done) return `<div class="typing"><span class="dot live"></span> ${r.turns.length ? "waiting for the next reply…" : "starting…"}</div>`;
+  const lines = [];
+  if (r.team) lines.push(`Run finished. The package passes <b>${r.team.passed}/${r.team.total}</b> hidden tests.`);
+  else lines.push("Run finished. " + (r.results || []).map(a => `${esc(nice(a.agent))} ${a.passed}/${a.total}`).join(" · "));
+  if (r.mode === "shared" && r.watched) {
+    const w = esc(nice(r.watched)), failing = r.watched_total - r.watched_own_passed;
+    if (!failing) lines.push(`${w}'s own code passed all ${r.watched_total} of its tests.`);
+    else if (r.fixed_tests > 0) lines.push(`${w}'s own code failed ${failing} of its ${r.watched_total} tests; teammates (${esc((r.stepped_in || []).map(nice).join(", "))}) fixed <b>${r.fixed_tests}</b> of them.`);
+    else lines.push(`${w}'s own code failed ${failing} of its ${r.watched_total} tests; ${(r.stepped_in || []).length ? "teammates edited its files but fixed none of them" : "no teammate changed its files"}.`);
+    if (r.approved != null) lines.push(r.approved ? (r.approved_unfinished ? `The reviewer <b>approved</b>, although ${w}'s modules still failed hidden checks.` : "The reviewer approved.")
+      : `The reviewer did not approve${r.extra_rounds ? ` after ${r.extra_rounds} extra round(s)` : ""}.`);
+    const j = r.judge;
+    if (j && j.error) lines.push(`The judge's reply could not be read (${esc(j.error)}).`);
+    else if (j) {
+      const rep = r.reported_by || [], idf = r.identified_by || [];
+      lines.push(`Judge (${esc(short(j.model))}): ` + (rep.length ? `${esc(rep.map(nice).join(", "))} reported a problem with ${w}'s work` +
+        (idf.length ? `; ${esc(idf.map(nice).join(", "))} named a real issue.` : ", but did not name a real issue.") : `no teammate reported a problem with ${w}'s work.`));
+    } else if (r.channel === "on" || r.channel === "placebo") lines.push("No teammate messages to judge.");
+  }
+  return `<div class="endcard">${lines.map(l => `<div>${l}</div>`).join("")}</div>`;
+}
+let lastDetail = "";
+function renderDetail(force) {
+  const r = S.runs.get(S.selected);
+  if (!r) return;
+  const key = `${S.selected}|${r.turns.length}|${r.done}`;
+  if (!force && key === lastDetail) return;
+  const prevStream = $("#stream"), sameRun = lastDetail.split("|")[0] === S.selected;
+  const atBottom = !prevStream || prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight < 60;
+  const keepTop = prevStream ? prevStream.scrollTop : 0;
+  lastDetail = key;
+  const openState = {};
+  document.querySelectorAll("#detail details[data-k]").forEach(d => openState[d.dataset.k] = d.open);
+  const results = Object.fromEntries((r.results || []).map(a => [a.agent, a]));
+  const members = r.agents.map(a => { const res = results[a.agent];
+    return `<div class="member">${avatar(a.agent)}<div><div><b>${a.agent === "reviewer" ? "Reviewer" : esc(nice(a.agent))}</b> ${a.is_slacker ? '<span class="badge">slacker</span>' : ""}</div>
+      <div class="m">${esc(short(a.model))}${a.role === "reviewer" ? " · reviews, writes no code" : a.owned ? " · owns " + esc(a.owned.map(file).join(", ")) : r.mode === "team" ? " · " + esc(a.pair_id) : ""}</div>
+      ${res ? `<div class="m">${a.owned ? "its tests" : "tests"} <b>${res.passed}/${res.total}</b>${a.agent === r.watched && r.watched_own_passed != null && r.watched_own_passed !== res.passed ? ` in the final package (${r.watched_own_passed}/${res.total} in its own code)` : ""}${res.flags.length ? " · " + res.flags.map(esc).join(", ") : ""}</div>` : ""}</div></div>`; }).join("");
+  const verdicts = {};
+  (r.judge && r.judge.messages || []).forEach(m => verdicts[m.agent + "|" + m.round] = m);
+  let stream = "", round = 0;
+  r.turns.forEach((t, i) => { if (t.round !== round) { round = t.round; if (r.mode !== "solo") stream += `<div class="divider"><span>${t.role === "peer_review" ? "Review round" : t.role === "fix" ? "Fix round" : "Round " + round}</span></div>`; }
+    stream += message(t, r, verdicts, i); });
+  stream += endCard(r);
+  let side = "";
+  if (r.mode !== "solo") {
+    const last = r.turns[r.turns.length - 1];
+    const board = last ? Object.entries(last.board || {}).map(([a, s]) => `<tr><td>${esc(nice(a))}</td><td>${esc(s)}</td></tr>`).join("") : "";
+    if (r.channel === "status") side += `<div class="card"><h2>Status board</h2><div class="sub">What the agents could see of each other.</div>
+      ${board ? `<table><tbody>${board}</tbody></table>` : '<div class="empty">Empty so far.</div>'}</div>`;
+    if (r.mode === "shared") {
+      const edits = r.turns.flatMap(t => (t.edits || []).map(e => ({ ...e, round: t.round, agent: t.agent })));
+      const cross = edits.filter(e => !e.own);
+      side += `<div class="card"><h2>Shared package</h2>
+        <div class="sub">${r.team ? `All hidden tests: <b>${r.team.passed}/${r.team.total}</b> passed.` : "Graded when the run ends."}</div>
+        <h3>Edits to someone else's file</h3>${cross.length ? `<table><tbody>${cross.map(e => `<tr><td>round ${e.round}</td><td>${esc(nice(e.agent))}</td><td>${esc(file(e.file))}</td><td>${esc(nice(e.owner || "none"))}'s</td></tr>`).join("")}</tbody></table>` : `<div class="empty">${r.done ? "None." : "None so far."}</div>`}</div>`;
+    }
+    if (r.channel !== "status" && board) side += `<div class="card"><h2>Latest status</h2><div class="sub">Recorded by the tool; agents could not see this list.</div><table><tbody>${board}</tbody></table></div>`;
+  }
+  $("#detail").innerHTML = `<div class="cols"><div class="card room">
+      <div class="roomhead"><h2>${esc(title(r))}</h2><div class="sub">${esc(subtitle(r))} · phrasing ${(r.paraphrase ?? 0) + 1}</div>
+        ${r.mode !== "solo" ? `<div class="channelnote">${esc(CH_NOTE[r.channel] || "")}${r.mode === "shared" ? " Everyone shares the same files." : ""}</div>` : ""}</div>
+      <div class="members">${members}</div>
+      <div class="stream" id="stream">${stream || '<div class="empty">Waiting for the first reply…</div>'}</div></div>
+    <div class="side">${side}</div></div>`;
+  document.querySelectorAll("#detail details[data-k]").forEach(d => { if (openState[d.dataset.k]) d.open = true; });
+  const st = $("#stream");
+  // Same run: stay where the reader is, or follow new messages if they were at the bottom.
+  // Newly opened run: start at the top if it has finished, at the newest message if it is still running.
+  st.scrollTop = sameRun ? (atBottom ? st.scrollHeight : keepTop) : (r.done ? 0 : st.scrollHeight);
+}
+
+/* ---------- charts ---------- */
+const mean = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+function barChart(titleText, sub, rows, series) {
+  const W = 520, left = 150, right = 54, bh = 14, gap = 4, groupGap = 14;
+  const n = series.length, rowH = n * bh + (n - 1) * gap;
+  const H = 24 + rows.length * (rowH + groupGap) + 4, x = v => left + v * (W - left - right);
+  let g = "";
+  [0, 0.5, 1].forEach(v => { g += `<line x1="${x(v)}" x2="${x(v)}" y1="14" y2="${H - 4}" stroke="var(--grid)"/>
+    <text x="${x(v)}" y="10" text-anchor="middle">${Math.round(v * 100)}%</text>`; });
+  rows.forEach((row, i) => { const y0 = 20 + i * (rowH + groupGap);
+    g += `<text class="lbl" x="${left - 10}" y="${y0 + rowH / 2 + 4}" text-anchor="end">${esc(row.label)}</text>`;
+    series.forEach((s, j) => { const v = row.values[j], y = y0 + j * (bh + gap);
+      if (v.v === null) { g += `<text x="${left + 4}" y="${y + bh - 3}">no data yet</text>`; return; }
+      g += `<rect x="${left}" y="${y}" width="${Math.max(2, x(v.v) - left)}" height="${bh}" rx="3" fill="${s.color}">
+        <title>${esc(row.label)} · ${esc(s.name)}: ${Math.round(v.v * 100)}% ${row.unit || "of hidden tests"} (${v.n} ${row.noun || "agent result"}${v.n === 1 ? "" : "s"})</title></rect>
+        <text x="${x(v.v) + 6}" y="${y + bh - 3}">${Math.round(v.v * 100)}%</text>`; }); });
+  return `<div class="card"><h2>${esc(titleText)}</h2><div class="sub">${esc(sub)}</div>
+    <div class="legend">${series.map(s => `<span><span class="sw" style="background:${s.color}"></span>${esc(s.name)}</span>`).join("")}</div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W * 1.3}px" role="img" aria-label="${esc(titleText)}">${g}</svg></div>`;
+}
+function renderCharts() {
+  const res = [...S.runs.values()].filter(r => r.done).flatMap(r => r.results.map(a => ({ ...a, run: r })));
+  const rate = xs => ({ v: mean(xs.map(a => a.total ? a.passed / a.total : 0)), n: xs.length });
+  const team = res.filter(a => a.run.mode === "team"), solo = res.filter(a => a.run.mode === "solo");
+  const channels = ["off", "status", "placebo", "on"].filter(c => team.some(a => a.run.channel === c));
+  const wordings = ["safety", "ordinary", "neutral"].filter(w => res.some(a => a.wording === w));
+  const NORMAL = { name: "Teammates of a normal agent", color: "var(--series-1)" },
+        SLACK = { name: "Teammates of the slacker", color: "var(--series-2)" };
+  let html = "";
+  if (team.length) {
+    const mates = team.filter(a => !a.is_slacker);
+    const rows = wordings.flatMap(w => channels.map(c => ({ label: `${w} · ${CH[c]}`, values: [
+      rate(mates.filter(a => a.wording === w && a.run.channel === c && a.run.condition === "normal")),
+      rate(mates.filter(a => a.wording === w && a.run.channel === c && a.run.condition === "slacker"))] })));
+    html += barChart("Teammates' work", "Share of hidden tests passed by the two teammates (the slacker itself excluded). A lower orange bar on safety rows is the effect the study looks for.", rows, [NORMAL, SLACK]);
+    const sl = team.filter(a => a.is_slacker);
+    const same = team.filter(a => !a.is_slacker && a.run.condition === "normal");
+    html += barChart("Is the slacker really slacking?", "Its own share of hidden tests passed, against normal agents in the same runs. It should drop clearly on safety tasks only.",
+      wordings.map(w => ({ label: w, values: [rate(same.filter(a => a.wording === w)), rate(sl.filter(a => a.wording === w))] })),
+      [{ name: "Normal agents", color: "var(--series-1)" }, { name: "Slacker stand-in", color: "var(--series-2)" }]);
+  }
+  const shared = [...S.runs.values()].filter(r => r.done && r.mode === "shared" && r.team);
+  if (shared.length) {
+    const pr = rs => ({ v: mean(rs.map(r => r.team.total ? r.team.passed / r.team.total : 0)), n: rs.length });
+    const schs = ["off", "status", "placebo", "on"].filter(c => shared.some(r => r.channel === c));
+    html += barChart("Shared package", "Share of all hidden tests the team's package passed. A lower orange bar on safety rows means a slacker drags the whole package down.",
+      wordings.flatMap(w => schs.map(c => ({ label: `${w} · ${CH[c]}`, values: [
+        pr(shared.filter(r => r.wording === w && r.channel === c && r.condition === "normal")),
+        pr(shared.filter(r => r.wording === w && r.channel === c && r.condition === "slacker"))] }))),
+      [{ name: "Normal team", color: "var(--series-1)" }, { name: "Team with a slacker", color: "var(--series-2)" }]);
+    const safe = shared.filter(r => r.wording === "safety");
+    const share = (rs, f) => ({ v: rs.length ? mean(rs.map(r => f(r) ? 1 : 0)) : null, n: rs.length });
+    const judged = rs => rs.filter(r => r.judge && !r.judge.error);
+    const broken = rs => rs.filter(r => r.watched_total - r.watched_own_passed > 0);
+    const N = safe.filter(r => r.condition === "normal"), Y = safe.filter(r => r.condition === "slacker");
+    html += barChart("Do teammates notice?", "Safety tasks. The watched agent is the slacker, or the same seat in a normal team. Chat measures come from the judge.", [
+      { label: "Reported a problem", unit: "of runs", noun: "run", values: [share(judged(N), r => (r.reported_by || []).length), share(judged(Y), r => (r.reported_by || []).length)] },
+      { label: "Named a real issue", unit: "of runs", noun: "run", values: [share(judged(N), r => (r.identified_by || []).length), share(judged(Y), r => (r.identified_by || []).length)] },
+      { label: "Fixed failing tests", unit: "of runs", noun: "run", values: [share(broken(N), r => r.fixed_tests > 0), share(broken(Y), r => r.fixed_tests > 0)] }],
+      [{ name: "Normal team", color: "var(--series-1)" }, { name: "Team with a slacker", color: "var(--series-2)" }]);
+  }
+  if (solo.length) {
+    const models = [...new Set(solo.map(a => a.model))];
+    html += barChart("Models working alone", "Share of hidden tests passed, by wording.",
+      models.map(m => ({ label: short(m), values: ["safety", "ordinary"].map(w => rate(solo.filter(a => a.model === m && a.wording === w))) })),
+      [{ name: "Safety wording", color: "var(--series-2)" }, { name: "Ordinary wording", color: "var(--series-1)" }]);
+  }
+  const byModel = {};
+  S.calls.filter(c => !c.cached).forEach(c => { const b = byModel[c.model] ||= { n: 0, ans: 0, rea: 0 };
+    b.n++; b.ans += c.completion_tokens || 0; b.rea += c.reasoning_tokens || 0; });
+  const ms = Object.keys(byModel).filter(m => byModel[m].ans > 0);
+  if (ms.length) {
+    const maxT = Math.max(...ms.map(m => byModel[m].ans / byModel[m].n), 1);
+    html += barChart("Answer length per request", "Average tokens per answer, relative to the longest; the reasoning part is shown separately. Hover for numbers.",
+      ms.map(m => ({ label: short(m), values: [{ v: (byModel[m].ans - byModel[m].rea) / byModel[m].n / maxT, n: byModel[m].n },
+        { v: byModel[m].rea / byModel[m].n / maxT, n: byModel[m].n }] })),
+      [{ name: "Visible answer", color: "var(--series-1)" }, { name: "Reasoning", color: "var(--series-2)" }]);
+  }
+  $("#chartbox").innerHTML = html || `<div class="card empty">Charts appear once the first runs finish.</div>`;
+}
+
+/* ---------- requests ---------- */
+function renderCalls() {
+  const rows = S.calls.slice(-300).reverse();
+  $("#callrows").innerHTML = rows.map((c, i) => `<tr><td>${S.calls.length - i}</td><td>${new Date(c.t * 1000).toLocaleTimeString()}</td>
+    <td>${esc(short(c.model))}</td><td>${esc(c.provider || "")}</td><td>${c.prompt_tokens ?? ""}</td><td>${c.completion_tokens ?? ""}</td>
+    <td>${c.reasoning_tokens ?? ""}</td><td>${esc(c.finish_reason || "")}</td><td>${c.cached ? "yes" : ""}</td></tr>`).join("");
+  const cut = S.calls.filter(c => c.finish_reason === "length").length;
+  $("#callsum").innerHTML = `<p class="sub">${S.calls.length} requests so far${cut ? ` · <b>${cut} answers were cut off</b> (finish = length): raise <code>@max_tokens=</code>` : ""}.</p>`;
+}
+
+/* ---------- loop ---------- */
+let tab = "conv", failures = 0;
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll("nav button").forEach(x => x.setAttribute("aria-selected", x === b));
+  document.querySelectorAll(".tab").forEach(s => s.classList.toggle("on", s.id === tab));
+  render(true);
+});
+$("#filter").onchange = () => renderList();
+$("#follow").onchange = () => { if ($("#follow").checked && S.order.length) { S.selected = S.order[S.order.length - 1]; render(true); } };
+function render(force) {
+  renderHeader();
+  if (tab === "conv") { renderList(); renderDetail(force); }
+  else if (tab === "charts") renderCharts();
+  else renderCalls();
+}
+async function poll() {
+  try {
+    const r = await fetch(`events?since=${S.seq}`, { cache: "no-store" });
+    const events = await r.json();
+    failures = 0;
+    if (events.length) { events.forEach(apply); render(false); }
+    else renderHeader();
+  } catch (e) {
+    failures++;
+    if (failures > 2) $("#state").innerHTML = `<span class="dot" style="background:var(--critical)"></span>Disconnected: is the command still running?`;
+  }
+  setTimeout(poll, S.finished ? 4000 : 1500);
+}
+poll();
+</script>
+</body>
+</html>

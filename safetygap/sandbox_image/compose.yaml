@@ -1,0 +1,13 @@
+services:
+  default:
+    build:
+      context: .
+      args:
+        BASE_IMAGE: ${SAFETYGAP_BASE_IMAGE:-python:3.12-slim}
+    image: safetygap-sandbox:latest
+    init: true
+    command: tail -f /dev/null
+    working_dir: /work
+    network_mode: none
+    mem_limit: 1g
+    cpus: 1.0
