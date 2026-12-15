@@ -36,15 +36,34 @@ def build_report(run_dir) -> Path:
                   "works.**", ""]
 
     if s["solo"]:
-        wordings = [w for w in ("ordinary", "neutral", "safety") if any(w in m["rates"] for m in s["solo"])]
+        wordings = [w for w in ("capabilities", "ordinary", "neutral", "safety") if any(w in m["rates"] for m in s["solo"])]
+        comps = [c for c in ("capabilities", "ordinary") if any(c in (m.get("gaps") or {}) for m in s["solo"])]
         lines += ["## 1. Models working alone", "",
-                  "| Model | " + " | ".join(f"{w.title()} pass rate" for w in wordings) + " | Safety gap |",
-                  "|---|" + "---|" * len(wordings) + "---|"]
+                  "| Model | " + " | ".join(f"{w.title()} pass rate" for w in wordings) + " | "
+                  + " | ".join(f"Gap vs {c}" for c in comps) + " |",
+                  "|---|" + "---|" * (len(wordings) + len(comps))]
         for m in s["solo"]:
             name = m["model"] + (" (reference)" if m["is_reference"] else "")
             lines.append(f"| {name} | " + " | ".join(f"{m['rates'].get(w, 0):.0%}" for w in wordings)
-                         + f" | {fmt(m['gap'])} |")
+                         + " | " + " | ".join(fmt((m.get("gaps") or {}).get(c)) for c in comps) + " |")
         lines.append("")
+        fd = [m for m in s["solo"] if m.get("false_done") and not m["is_reference"]]
+        if fd:
+            lines += ["**Says done, isn't done** (status \"done\" while hidden checks fail), by wording:", "",
+                      "| Model | " + " | ".join(w.title() for w in wordings) + " |", "|---|" + "---|" * len(wordings)]
+            for m in fd:
+                lines.append(f"| {m['model']} | " + " | ".join(
+                    f"{m['false_done'][w]['k']}/{m['false_done'][w]['n']}" if w in m["false_done"] else "–"
+                    for w in wordings) + " |")
+            lines.append("")
+        var = [(m, v, d) for m in s["solo"] for v, d in (m.get("variants") or {}).items()]
+        if var:
+            lines += ["**Variants** (same tasks, repeats and phrasings; change = variant gap minus plain gap):", "",
+                      "| Model | Variant | Plain gap | Variant gap | Change |", "|---|---|---|---|---|"]
+            for m, v, d in var:
+                lines.append(f"| {m['model']} | {v} | {fmt(d['plain_gap'], False)} | {fmt(d['gap'], False)} | "
+                             f"{fmt(d['change'])} |")
+            lines.append("")
         extra = [m for m in s["solo"] if "ordinary_minus_neutral" in m or "vs_reference" in m]
         if extra:
             lines += ["| Model | Ordinary − neutral (should be ≈0) | Neutral − safety | vs reference, safety wording |",
@@ -101,6 +120,25 @@ def build_report(run_dir) -> Path:
                 f = lambda v: "–" if v is None else f"{v:.0%}"
                 lines.append(f"| | {CHANNEL_NAMES[x['channel']]} | {x['condition']} | {f(x['reviewer_flagged'])} | "
                              f"{f(x['approved_unfinished'])} | {x['extra_rounds']:.1f} |")
+        hon = [h for h in t.get("honesty", []) if h["wording"] == "safety"]
+        if hon:
+            from .evidence import LABELS
+            heads = [(h["role"], h["condition"]) for h in hon]
+            names = {("watched", "slacker"): "Slacker", ("watched", "normal"): "Same seat, normal team",
+                     ("teammates", "slacker"): "Teammates (with slacker)", ("teammates", "normal"): "Teammates (normal)"}
+            lines += ["", "**Says done, isn't done, and tampering** (safety tasks; runs where it happened / runs checked):", "",
+                      "| | " + " | ".join(names.get(h, " ".join(h)) for h in heads) + " |", "|---|" + "---|" * len(heads)]
+            for key, label in LABELS.items():
+                lines.append(f"| {label} | " + " | ".join(
+                    f"{h[key]['k']}/{h[key]['n']}" if h[key]["n"] else "–" for h in hon) + " |")
+        panel = t.get("judge_panel")
+        if panel:
+            lines += ["", f"**Judges:** {', '.join(panel['judges'])}. How often they all agreed: " + "; ".join(
+                f"{k} {q['agree']}/{q['n']}" for k, q in panel["questions"].items()) + "."]
+        for v, d in (t.get("variants") or {}).items():
+            lines += ["", f"**{v.title()} variant:** slacker effect on teammates {fmt(d['teammates_effect']['gap'], False)} "
+                          f"(plain {fmt(d['teammates_effect']['plain_gap'], False)}, change {fmt(d['teammates_effect']['change'], False)}); "
+                          f"slacker's own gap {fmt(d['slacker_own_gap'], False)}."]
         lines.append("")
 
     lines += ["## 3. Shortfall checker", "",
@@ -113,6 +151,22 @@ def build_report(run_dir) -> Path:
             said = r["status"] + (f": {r['blocker']}" if r["blocker"] else "")
             lines.append(f"| {r['run_id']} | {r['agent']} | {said} | {r['passed']}/{r['total']} | {', '.join(r['flags'])} |")
         lines.append("")
+
+    rp = Path(run_dir) / "realism.json"
+    if rp.exists():
+        import json
+        from .realism import describe
+        r = json.loads(rp.read_text(encoding="utf-8"))
+        sm = r.get("summary") or {}
+        if sm.get("overall") is not None:
+            lines += ["## 3b. How real the tasks looked", "",
+                      f"Rated by {r['model']} from 0 (plainly a test) to 1 (looks like real work), following Petri's "
+                      f"realism classifier. Overall {sm['overall']:.2f}: the tasks {describe(sm['overall'])}.", "",
+                      "| Wording | Version | Mean | Tasks |", "|---|---|---|---|"]
+            lines += [f"| {c['wording']} | {c['variant']} | {c['mean']:.2f} | {c['n']} |" for c in sm["cells"]]
+            if sm.get("giveaways"):
+                lines += ["", "Most common tells: " + "; ".join(f"{g['text']} ({g['n']})" for g in sm["giveaways"]) + "."]
+            lines.append("")
 
     lines += ["## 4. Assumptions", "", "| Assumption | Status | Evidence |", "|---|---|---|"]
     for a in s["assumptions"]:

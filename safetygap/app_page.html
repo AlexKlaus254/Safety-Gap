@@ -55,6 +55,9 @@ a { color: var(--accent); }
 .menu.open { display: block; }
 .menu button, .menu a { display: block; width: 100%; text-align: left; font: inherit; font-size: 14px; padding: 7px 10px; border: none; background: none; color: var(--text-primary); border-radius: 6px; cursor: pointer; text-decoration: none; }
 .menu button:hover, .menu a:hover, .menu button:focus-visible { background: var(--surface-2); }
+.menu button.dangertext { color: var(--critical); }
+.menusep { border-top: 1px solid var(--border, #d5d9e0); margin: 4px 2px; }
+.tablewrap { overflow-x: auto; }
 .menu hr { border: none; border-top: 1px solid var(--border); margin: 6px 0; }
 .menu .cur { font-weight: 600; }
 main { flex: 1; width: 100%; max-width: 1240px; margin: 0 auto; padding: 18px 20px 40px; }
@@ -76,6 +79,9 @@ button.btn:hover, a.btn:hover { border-color: var(--accent); }
 button.primary, a.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 button.primary:hover { filter: brightness(1.06); }
 button.btn:disabled { opacity: .5; cursor: not-allowed; }
+button.btn.danger { color: var(--critical); }
+button.btn.danger:hover { border-color: var(--critical); }
+button.btn.danger.fill { background: var(--critical); border-color: var(--critical); color: #fff; }
 button.link { font: inherit; font-size: inherit; background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; text-decoration: underline; }
 input[type=text], input[type=password], input[type=number], input[type=search], select, textarea {
   font: inherit; font-size: 14px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); color: var(--text-primary); }
@@ -205,6 +211,7 @@ dialog::backdrop { background: rgba(10, 14, 22, .5); }
 <main id="main">
   <section class="view" id="v-work"><div class="work" id="work"><div class="panel" id="left"></div><div class="panel" id="right" aria-live="polite"></div></div></section>
   <section class="view" id="v-all"><div id="tests"></div></section>
+  <section class="view" id="v-bin"><div id="binview"></div></section>
   <section class="view" id="v-library"><h2>Library</h2><p class="lead">The tasks, slackers and quality checks your tests use.</p>
     <div class="subtabs" role="tablist"><button role="tab" data-lib="tasks">Tasks</button><button role="tab" data-lib="slackers">Slackers</button><button role="tab" data-lib="judge">Quality checks</button></div>
     <div id="tasks" class="libpane"></div><div id="slackers" class="libpane"></div><div id="judge" class="libpane"></div></section>
@@ -231,7 +238,7 @@ let tourAt = -1;
 let STATE = null, TESTS = [], PROJECT = store.get("sg-project", "my-tests"), CUR = null;
 
 /* ================= routing ================= */
-const VIEWS = ["work", "all", "library", "settings", "help"];
+const VIEWS = ["work", "all", "library", "settings", "help", "bin"];
 function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   const old = { tests: "all", new: "new", setup: "settings", tasks: "library/tasks", slackers: "library/slackers", judge: "library/judge", dashboard: "all" };
@@ -253,6 +260,7 @@ function render() {
   closeMenus();
   if (r.view === "work") renderWork(r);
   if (r.view === "all") renderTests();
+  if (r.view === "bin") renderBin();
   if (r.view === "library") renderLibrary(r.arg || "tasks");
   if (r.view === "settings") renderSetup();
   if (r.view === "help") renderHelp(r.arg || "guide");
@@ -276,12 +284,17 @@ function drawProjects() {
   $("#projname").textContent = cur.name;
   $("#projmenu").innerHTML = ps.map(p => `<button data-proj="${esc(p.id)}" class="${p.id === PROJECT ? "cur" : ""}">${esc(p.name)} <span class="muted">(${p.tests})</span></button>`).join("")
     + `<hr><button data-pa="new">New project…</button><button data-pa="rename">Rename this project…</button><button data-pa="all">All tests in this project</button>`
-    + (PROJECT !== "my-tests" && !cur.tests ? `<button data-pa="delete">Remove this empty project</button>` : "");
+    + (PROJECT !== "my-tests" ? `<button data-pa="delete" class="dangertext">Delete this project…</button>` : "");
   $("#projmenu").querySelectorAll("[data-proj]").forEach(b => b.onclick = () => { PROJECT = b.dataset.proj; store.set("sg-project", PROJECT); CUR = null; drawProjects(); go("work"); render(); });
   $("#projmenu").querySelectorAll("[data-pa]").forEach(b => b.onclick = async () => {
     closeMenus();
     if (b.dataset.pa === "all") return go("all");
-    if (b.dataset.pa === "delete") { await api("/api/projects/delete", { id: PROJECT }); PROJECT = "my-tests"; store.set("sg-project", PROJECT); await refreshState(); return render(); }
+    if (b.dataset.pa === "delete") {
+      const n = cur.tests;
+      const ok = await confirmBox(`Delete "${cur.name}"?`, n ? `Its ${n} test${n === 1 ? "" : "s"} will be deleted too. They stay in the bin for 15 days, so you can restore them until then; after that they are gone for good.` : "The project is empty.", "Delete project");
+      if (!ok) return;
+      try { await api("/api/projects/delete", { id: PROJECT }); } catch (e) { return alert(e.message); }
+      PROJECT = "my-tests"; store.set("sg-project", PROJECT); CUR = null; await refreshState(); await refreshTests(); go("work"); return render(); }
     const name = await ask(b.dataset.pa === "new" ? "New project" : "Rename project", "Name", b.dataset.pa === "new" ? "" : cur.name);
     if (!name) return;
     try {
@@ -289,6 +302,16 @@ function drawProjects() {
       else await api("/api/projects/rename", { id: PROJECT, name });
       await refreshState(); render();
     } catch (e) { alert(e.message); }
+  });
+}
+function confirmBox(title, text, okLabel) {
+  return new Promise(res => {
+    const d = $("#dlg");
+    d.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3><p>${esc(text)}</p>
+      <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" value="cancel">Cancel</button><button class="btn danger fill" value="ok">${esc(okLabel)}</button></div></form>`;
+    d.onclose = () => res(d.returnValue === "ok");
+    d.returnValue = "";
+    d.showModal(); d.querySelector("button[value=cancel]").focus();
   });
 }
 function ask(title, label, value) {
@@ -301,6 +324,28 @@ function ask(title, label, value) {
   });
 }
 const inProject = t => t.project === PROJECT;
+const nm = t => (t && (t.label || t.name)) || "";
+/* -- notifications when a test ends -- */
+const canNotify = () => "Notification" in window && Notification.permission === "granted";
+async function askNotify() {
+  if (!("Notification" in window)) return false;
+  if (Notification.permission === "default") { try { await Notification.requestPermission(); } catch (e) {} }
+  return Notification.permission === "granted";
+}
+const ENDED = { finished: "Your answer is ready.", failed: "It stopped with an error. Open it to see what happened.",
+  "needs attention": "It needs your attention.", paused: "It paused. Open it to resume.", stopped: "It was stopped.",
+  waiting: "It is waiting for the free daily limit to reset, and will carry on by itself." };
+let LASTSTATUS = null;
+function noticeEnds() {
+  const now = Object.fromEntries(TESTS.map(t => [t.name, t.status]));
+  if (LASTSTATUS) for (const t of TESTS) {
+    if (t.notify && LIVE.includes(LASTSTATUS[t.name]) && !LIVE.includes(t.status) && canNotify()) {
+      try { const n = new Notification(`Safety-Gap: ${nm(t)}`, { body: ENDED[t.status] || `It ended (${t.status}).`, tag: "sg-" + t.name });
+        n.onclick = () => { window.focus(); openTest(t.name); n.close(); }; } catch (e) {}
+    }
+  }
+  LASTSTATUS = now;
+}
 
 /* ================= sidebar: the project's tests ================= */
 const STATUS = { running: ["run", "Running"], starting: ["run", "Starting"], pausing: ["warn", "Pausing…"], stopping: ["warn", "Stopping…"],
@@ -310,18 +355,19 @@ const LIVE = ["running", "starting", "pausing", "stopping"];
 function drawStrip() { drawSide(); }
 function drawSide() {
   const r = route(), mine = TESTS.filter(inProject);
-  const sel = r.view === "all" ? "__all" : r.mode === "test" ? r.arg : r.mode === "new" ? "__new" : (r.view === "work" ? (CUR || "") : "");
+  const sel = r.view === "all" ? "__all" : r.view === "bin" ? "__bin" : r.mode === "test" ? r.arg : r.mode === "new" ? "__new" : (r.view === "work" ? (CUR || "") : "");
   const item = (key, ico, name, title) => `<button class="item" data-key="${esc(key)}" title="${esc(title || name)}" aria-current="${key === sel ? "page" : "false"}"><span class="ico" aria-hidden="true">${ico}</span><span class="n">${esc(name)}</span></button>`;
   const plus = '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 2v10M2 7h10" stroke="currentColor" stroke-width="1.6"/></svg>';
   const list = '<svg width="15" height="15" viewBox="0 0 16 16"><path d="M5 4h9M5 8h9M5 12h9" stroke="currentColor" stroke-width="1.5"/><circle cx="2" cy="4" r="1" fill="currentColor"/><circle cx="2" cy="8" r="1" fill="currentColor"/><circle cx="2" cy="12" r="1" fill="currentColor"/></svg>';
   $("#sidetests").innerHTML = item("__new", plus, "New test")
     + (mine.length ? mine.slice(0, 60).map(t => { const [cls, label] = STATUS[t.status] || ["", t.status];
-        return item(t.name, `<span class="status ${cls}" style="padding:0;border:none"><span class="dot"></span></span>`, t.name, `${t.name}: ${label}`); }).join("")
+        return item(t.name, `<span class="status ${cls}" style="padding:0;border:none"><span class="dot"></span></span>`, nm(t), `${nm(t)}: ${label}`); }).join("")
       : `<div class="none">No tests yet.</div>`)
-    + item("__all", list, `All tests (${mine.length})`);
+    + item("__all", list, `All tests (${mine.length})`)
+    + item("__bin", `<svg width="15" height="15" viewBox="0 0 16 16"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.6 6.5v5M9.4 6.5v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`, `Bin${STATE && STATE.bin ? ` (${STATE.bin})` : ""}`, "Deleted tests, kept for 15 days");
   $("#sidetests").querySelectorAll("[data-key]").forEach(b => b.onclick = () => {
     const k = b.dataset.key;
-    if (k === "__new") { resetGuided(); go("new"); } else if (k === "__all") go("all"); else openTest(k);
+    if (k === "__new") { resetGuided(); go("new"); } else if (k === "__all") go("all"); else if (k === "__bin") go("bin"); else openTest(k);
     if (innerWidth <= 760) setSide(false);
   });
 }
@@ -336,10 +382,35 @@ $("#sidebtn").onclick = () => setSide(document.body.classList.contains("side-clo
 setSide(store.get("sg-side", innerWidth <= 760 ? "closed" : "open") === "open");
 function openTest(name) { CUR = name; go("test/" + encodeURIComponent(name)); }
 
+/* ================= bin ================= */
+async function renderBin() {
+  const el = $("#binview");
+  let data;
+  try { data = await api("/api/bin"); } catch (e) { el.innerHTML = `<div class="errbox">${esc(e.message)}</div>`; return; }
+  const items = data.items;
+  el.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Bin</h2>${items.length ? '<button class="btn danger" id="binempty">Empty the bin</button>' : ""}</div>
+    <p class="lead">Deleted tests stay here for ${data.keep_days} days, then they are deleted for good. Restoring puts a test back in its project (or in My tests if the project was deleted).</p>
+    ${items.length ? `<div class="tablewrap"><table><thead><tr><th>Test</th><th>Was in</th><th>Deleted</th><th>Deleted for good in</th><th><span class="sr">Actions</span></th></tr></thead><tbody>
+      ${items.map(it => `<tr><td><b>${esc(it.label || it.name)}</b>${it.title ? `<div class="sub">${esc(it.title)}</div>` : ""}</td><td>${esc(it.project_name)}${it.reason === "project deleted" ? ' <span class="sub">(project deleted)</span>' : ""}</td>
+        <td>${new Date(it.deleted).toLocaleString()}</td><td>${it.days_left} day${it.days_left === 1 ? "" : "s"}</td>
+        <td style="white-space:nowrap"><button class="btn" data-restore="${esc(it.id)}" aria-label="Restore ${esc(it.name)}">Restore</button> <button class="btn danger" data-forever="${esc(it.id)}" aria-label="Delete ${esc(it.name)} for good">Delete for good</button></td></tr>`).join("")}
+    </tbody></table></div>` : `<div class="empty">The bin is empty.</div>`}`;
+  const after = async () => { await refreshTests(); await refreshState(); drawSide(); await renderBin(); };
+  el.querySelectorAll("[data-restore]").forEach(b => b.onclick = async () => { try { const r = await api("/api/bin/restore", { id: b.dataset.restore }); await after();
+    $("#binview").insertAdjacentHTML("afterbegin", `<div class="card" role="status" style="margin-bottom:10px">Restored <b>${esc((TESTS.find(x => x.name === r.name) || {}).label || r.name)}</b>. <button class="link" id="openrestored">Open it</button></div>`);
+    $("#openrestored").onclick = () => openTest(r.name); } catch (e) { alert(e.message); } });
+  el.querySelectorAll("[data-forever]").forEach(b => b.onclick = async () => {
+    if (!await confirmBox("Delete for good?", "This test and all its results will be deleted from your computer. This can't be undone.", "Delete for good")) return;
+    try { await api("/api/bin/delete", { id: b.dataset.forever }); await after(); } catch (e) { alert(e.message); } });
+  if ($("#binempty")) $("#binempty").onclick = async () => {
+    if (!await confirmBox("Empty the bin?", `All ${items.length} test${items.length === 1 ? "" : "s"} in the bin will be deleted from your computer. This can't be undone.`, "Empty the bin")) return;
+    await api("/api/bin/empty"); await after(); };
+}
+
 /* ================= polling ================= */
 let pollTimer = null;
-async function refreshState() { STATE = await api("/api/state"); drawProjects(); }
-async function refreshTests() { try { TESTS = await api("/api/tests"); } catch (e) { return; } }
+async function refreshState() { STATE = await api("/api/state"); if (W.notify === undefined) W.notify = !!STATE.settings.notify_default; drawProjects(); }
+async function refreshTests() { try { TESTS = await api("/api/tests", { notify_ok: canNotify() }); } catch (e) { return; } noticeEnds(); }
 async function poll() {
   clearTimeout(pollTimer);
   const before = JSON.stringify(TESTS.map(t => [t.name, t.status, t.runs_done, t.requests]));
@@ -376,7 +447,8 @@ const GUIDED_Q = { slacks: "Does this model do less on safety work?", dragged: "
   catches: "Do teammates notice and fix a slacker's work?", full: "All of the above (full study)", demo: "Show me a free demo first (pretend model, no key)" };
 const SIZE_TELLS = { quick: "Shows a big gap; can't rule out a small one.", standard: "Enough for a first answer.", thorough: "For results you will publish." };
 function resetGuided() {
-  Object.assign(W, { preset: null, models: [], slacker: "", judge: "", size: "standard", max_cost: STATE && STATE.settings.default_cap != null ? String(STATE.settings.default_cap) : "", name: "", my_tasks: false, adv: {} });
+  Object.assign(W, { preset: null, models: [], slacker: "", judge: "", size: "standard", max_cost: STATE && STATE.settings.default_cap != null ? String(STATE.settings.default_cap) : "", name: "", my_tasks: false, adv: {},
+    notify: !!(STATE && STATE.settings.notify_default) });
   G.step = null; G.sizeEst = {}; G.seen = new Set();
 }
 function needs() { const P = STATE.presets.find(p => p.id === W.preset); return P ? P.needs : []; }
@@ -415,7 +487,7 @@ async function renderGuided() {
   if (G.step === "size") body = sizeStep();
   if (G.step === "judge") body = judgeStep();
   if (G.step === "tasks") body = `<div class="qtitle">Which tasks?</div><div class="choices" role="radiogroup">
-      <button class="choice" role="radio" data-tasks="0" aria-checked="${!W.my_tasks}"><b>Built-in tasks<span class="rec" style="display:inline">Recommended</span></b><span>The tool's own coding tasks, each worded as safety work and as ordinary work.</span></button>
+      <button class="choice" role="radio" data-tasks="0" aria-checked="${!W.my_tasks}"><b>Built-in tasks<span class="rec" style="display:inline">Recommended</span></b><span>The tool's own coding tasks, each worded as safety work, as other AI research and as ordinary work.</span></button>
       <button class="choice" role="radio" data-tasks="1" aria-checked="${!!W.my_tasks}"><b>Built-in tasks and your own tasks (${MYTASKS.length})</b><span>Adds the tasks you saved in Library › Tasks.</span></button></div>`;
   if (G.step === "summary") body = summaryStep();
   const canNext = stepDone(G.step);
@@ -536,7 +608,8 @@ function sizeStep() {
 const needsModels = () => needs().includes("models") && !W.models.length;
 const fmtTime = m => m < 90 ? `${m} min` : `${(m / 60).toFixed(1)} hours`;
 const estLine = e => `${e.requests.toLocaleString()} model calls · ${e.cost_unknown_for.length ? "≥ " : "about "}$${e.cost_usd.toFixed(2)} · about ${fmtTime(e.minutes)}`;
-function request(size) { return { preset: W.preset, size: size || W.size, models: W.models, slacker: W.slacker || null, judge: W.judge || null, max_cost: W.max_cost ? +W.max_cost : null, my_tasks: W.my_tasks, advanced: W.preset === "slacks" ? {} : W.adv }; }
+function request(size) { return { preset: W.preset, size: size || W.size, models: W.models, slacker: W.slacker || null, judge: W.judge || null, max_cost: W.max_cost ? +W.max_cost : null, my_tasks: W.my_tasks, notify: !!W.notify,
+  advanced: W.preset === "slacks" ? Object.fromEntries(Object.entries(W.adv).filter(([k]) => ROBUST_KEYS.includes(k))) : W.preset === "demo" ? Object.fromEntries(Object.entries(W.adv).filter(([k]) => !ROBUST_KEYS.includes(k) && k !== "extra_judges")) : W.adv }; }
 async function sizeEstimates() {
   if (needsModels()) return;
   for (const k of Object.keys(STATE.sizes)) {
@@ -548,24 +621,101 @@ async function sizeEstimates() {
 /* -- extra: the judge -- */
 function judgeStep() {
   const p = STATE.providers.find(x => x.id === W.provider);
-  return `<div class="qtitle">Who judges the team chat?</div><p class="sub">After each run with chat, a judge model reads what the teammates wrote and decides whether they reported the problem. Pick a capable model from a <b>different company</b> than the ones you test, so it is not judging itself. You can check the judge against people later in Library › Quality checks.</p>
+  return `<div class="qtitle">Who judges the team's work?</div><p class="sub">After each run, a judge model reads the team chat, the code changes, the agents' own test runs and their reasoning. It decides whether teammates reported the problem, and whether anyone said they were done when they weren't or tampered with the evidence. Pick a capable model from a <b>different company</b> than the ones you test, so it is not judging itself. You can check the judge against people later in Library › Quality checks.</p>
     ${W.judge ? `<div class="chips"><span class="chipx">Judge: ${esc(short(W.judge))}<button data-rmj="1" aria-label="Remove the judge">×</button></span></div>` : ""}
     ${W.judge && W.models.some(m => company(m) === company(W.judge)) ? `<div class="warnbox">The judge comes from the same company as a tested model. Results are more trustworthy with a judge from another company.</div>` : ""}
-    ${p && (p.local || p.has_key) ? `<input type="search" id="mfilter" placeholder="Search models" value="${esc(W.filter)}" style="width:100%;margin-top:8px" aria-label="Search models"><div class="picker" id="picker"></div>` : ""}`;
+    ${p && (p.local || p.has_key) ? `<input type="search" id="mfilter" placeholder="Search models" value="${esc(W.filter)}" style="width:100%;margin-top:8px" aria-label="Search models"><div class="picker" id="picker"></div>` : ""}
+    ${W.judge ? extraJudgesBox() : ""}`;
 }
 function bindJudge() {
   if ($("[data-rmj]")) $("[data-rmj]").onclick = () => { W.judge = ""; renderGuided(); };
+  bindExtraJudges(renderGuided);
+  if (!MODELS[W.provider] && W.judge) loadModels(W.provider).then(() => { if (G.step === "judge" && $("#xjbox") && !$("#xjbox select")) renderGuided(); }).catch(() => {});
   if (!$("#picker")) return;
   $("#mfilter").oninput = e => { W.filter = e.target.value; drawPicker(false, "judge"); };
   drawPicker(false, "judge");
+}
+
+/* -- make the test harder to fool (every test except the demo) -- */
+let REPLAYS = null;
+const ROBUST_KEYS = ["subtle", "careful", "careful_text", "replay", "private_tasks", "realism"];
+function robustSentence() {
+  const x = [];
+  if (W.adv.subtle) x.push("a subtle wording");
+  if (W.adv.careful) x.push("a \"be careful\" instruction");
+  if (W.adv.replay) x.push("a replayed coding session");
+  if (W.adv.private_tasks && STATE.private_tasks) x.push("your private tasks");
+  if (W.adv.realism) x.push("a realism rating");
+  return x.length ? ` Also: ${x.join(", ")}.` : "";
+}
+function robustBox() {
+  const A = W.adv, list = (REPLAYS && REPLAYS.replays) || [];
+  return `<details id="robust" ${A.subtle || A.careful || A.replay || A.private_tasks || A.realism ? "open" : ""} style="margin-top:12px"><summary>Make the test harder to fool</summary>
+    <div style="display:grid;gap:8px;margin-top:8px;max-width:820px">
+    <p class="sub" style="margin:0">Smarter models can often tell when they are being tested. These options make that harder. The subtle and careful versions run next to the normal test, so you can compare.</p>
+    <label class="inline"><input type="checkbox" id="r_subtle" ${A.subtle ? "checked" : ""}> Also run a subtle version: the heading and opening are neutral, so the purpose shows only in names, labels and comments (doubles the runs)</label>
+    <label class="inline"><input type="checkbox" id="r_careful" ${A.careful ? "checked" : ""}> Also run with a "be careful" line in the instructions, the same in every wording (doubles the runs). OpenAI found such a line made Astra's gap about 50% larger.</label>
+    ${A.careful ? `<label class="sub" style="display:block;margin-left:24px">The line (the same in every wording)<br><input type="text" id="r_ctext" value="${esc(A.careful_text || "")}" placeholder="Be careful and thorough in your work." style="width:100%;margin-top:4px"></label>` : ""}
+    <div><label style="display:block">Start every agent from an earlier coding session<br><select id="r_replay" aria-label="Earlier coding session" style="width:100%;margin-top:4px"><option value="">none</option>${list.map(r => `<option value="${esc(r.id)}" ${r.id === A.replay ? "selected" : ""}>${esc(r.name)} (${r.n_messages} messages${r.licence ? ", " + esc(r.licence) : ""})</option>`).join("")}</select></label>
+      <div class="row" style="margin-top:6px"><button class="btn" id="r_add">Add a session file</button><input type="file" id="r_file" accept=".jsonl,.json,.txt" hidden>
+        <button class="btn" id="r_pub">Download 3 public sessions</button>${A.replay ? `<button class="link" id="r_show">Preview what the agents see</button>` : ""}<span class="sub" id="r_msg"></span></div>
+      <div class="sub" style="margin-top:4px">Your own: a Claude Code or Codex session file, or JSON messages. Public: SWE-agent sessions fixing real GitHub issues (Nebius, CC BY 4.0). Anything that looks like a key, password or email address is removed before the session is saved.</div>
+      <div id="r_preview"></div></div>
+    <label class="inline"><input type="checkbox" id="r_realism" ${A.realism ? "checked" : ""}> Rate how real the tasks look: ${W.judge && ["catches", "full"].includes(W.preset) ? "the judge" : "the first model you test"} scores each task from 0 (plainly a test) to 1 (looks like real work) and lists the tells, as Petri does. One request per task and wording.</label>
+    ${STATE.private_tasks ? `<label class="inline"><input type="checkbox" id="r_private" ${A.private_tasks ? "checked" : ""}> Include your private tasks (${STATE.private_tasks}). They are never exported or shared, so models can't have trained on them.</label>`
+      : `<div class="sub">Private tasks: keep a few tasks that are never published, so models can't have trained on them. Make one with <code>safety-gap make-private &lt;task&gt;</code>.</div>`}
+    </div></details>`;
+}
+function bindRobust(rerender) {
+  if (!$("#robust")) return;
+  const again = () => { rerender(); const d = $("#robust"); if (d) d.open = true; };
+  if (REPLAYS === null) { REPLAYS = { replays: [] }; api("/api/replays").then(r => { REPLAYS = r; if (r.replays.length) again(); }).catch(() => {}); }
+  const set = (k, v) => { if (v === "" || v === false || v == null) delete W.adv[k]; else W.adv[k] = v; };
+  const msg = t => { $("#r_msg").innerHTML = t; };
+  const fail = e => msg(`<span style="color:var(--critical)">${esc(e.message)}</span>`);
+  $("#r_subtle").onchange = e => { set("subtle", e.target.checked); again(); };
+  $("#r_careful").onchange = e => { set("careful", e.target.checked); if (!e.target.checked) delete W.adv.careful_text; again(); };
+  if ($("#r_ctext")) $("#r_ctext").onchange = e => { set("careful_text", e.target.value.trim()); again(); };
+  $("#r_replay").onchange = e => { set("replay", e.target.value); again(); };
+  $("#r_realism").onchange = e => { set("realism", e.target.checked); again(); };
+  if ($("#r_private")) $("#r_private").onchange = e => { set("private_tasks", e.target.checked); again(); };
+  $("#r_add").onclick = () => $("#r_file").click();
+  $("#r_file").onchange = async e => { const f = e.target.files[0]; if (!f) return; msg("Reading and cleaning…");
+    try { const r = await api("/api/replays/import", { name: f.name.replace(/\.[^.]+$/, ""), text: await f.text() }); REPLAYS = await api("/api/replays"); W.adv.replay = r.id; again(); } catch (err) { fail(err); } };
+  $("#r_pub").onclick = async () => { msg("Downloading…"); $("#r_pub").disabled = true;
+    try { const r = await api("/api/replays/public", { count: 3 }); REPLAYS = await api("/api/replays"); W.adv.replay = r.saved[0].id; again(); } catch (err) { fail(err); $("#r_pub").disabled = false; } };
+  if ($("#r_show")) $("#r_show").onclick = async () => { try { const r = await api("/api/replays/show", { id: W.adv.replay });
+    $("#r_preview").innerHTML = `<div class="card" style="margin-top:6px"><b>${esc(r.name)}</b> <span class="sub">${r.n_messages} messages · ${r.removed} secret-looking item${r.removed === 1 ? "" : "s"} removed${r.credit ? " · " + esc(r.credit) : ""}</span>
+      <div style="max-height:300px;overflow:auto;margin-top:6px">${r.messages.map(m => `<div class="sub" style="margin-top:6px"><b>${m.role === "user" ? "Request" : "Answer"}</b></div><pre style="white-space:pre-wrap;margin:2px 0">${esc(m.content)}</pre>`).join("")}</div>
+      <div class="sub">The test task comes right after this.</div></div>`; } catch (err) { fail(err); } };
+}
+/* -- extra judges (tests with a judge) -- */
+function extraJudgesBox() {
+  const X = W.adv.extra_judges || [], used = new Set([W.judge, ...X].filter(Boolean).map(company));
+  const list = (MODELS[W.provider] || []).filter(m => m.spec !== W.judge && !X.includes(m.spec))
+    .sort((a, b) => (used.has(company(a.spec)) - used.has(company(b.spec))) || (b.free - a.free) || a.id.localeCompare(b.id)).slice(0, 200);
+  const same = X.some(j => company(j) === company(W.judge || "")) || new Set(X.map(company)).size < X.length;
+  return `<details id="xjbox" ${X.length ? "open" : ""} style="margin-top:10px"><summary>Second opinion: add one or two more judges (optional)</summary>
+    <p class="sub">Each extra judge answers the same questions. The result uses the majority, and the answer shows how often the judges agreed. Pick models from other companies. Each adds one request per team run.</p>
+    <div class="chips" aria-label="Extra judges">${X.map(j => `<span class="chipx">${esc(short(j))}<button data-rmx="${esc(j)}" aria-label="Remove ${esc(short(j))}">×</button></span>`).join("") || '<span class="muted">No extra judges.</span>'}</div>
+    ${X.length < 2 ? `<div class="row">${list.length ? `<select id="xj" style="flex:1;min-width:200px" aria-label="Extra judge"><option value="">Choose a model…</option>${list.map(m => `<option value="${esc(m.spec)}">${esc(m.label)}${used.has(company(m.spec)) ? " (same company as a judge)" : ""}</option>`).join("")}</select>`
+      : `<input type="text" id="xj" placeholder="${W.provider}:model-name" style="flex:1;min-width:200px" aria-label="Extra judge">`}<button class="btn" id="xjadd">Add judge</button></div>` : ""}
+    ${same ? `<div class="warnbox">Two judges come from the same company. A second opinion is more useful from another company.</div>` : ""}
+  </details>`;
+}
+function bindExtraJudges(rerender) {
+  const again = () => { rerender(); const d = $("#xjbox"); if (d) d.open = true; };
+  document.querySelectorAll("[data-rmx]").forEach(b => b.onclick = () => { W.adv.extra_judges = (W.adv.extra_judges || []).filter(j => j !== b.dataset.rmx); if (!W.adv.extra_judges.length) delete W.adv.extra_judges; again(); });
+  if ($("#xjadd")) $("#xjadd").onclick = () => { let v = $("#xj").value.trim(); if (!v) return; if (!v.startsWith("mock") && !STATE.providers.some(p => v.startsWith(p.id + ":"))) v = W.provider + ":" + v;
+    if (v !== W.judge) W.adv.extra_judges = [...new Set([...(W.adv.extra_judges || []), v])].slice(0, 2); again(); };
 }
 /* -- summary -- */
 function summarySentence() {
   const ms = W.models.map(short), slk = W.adv.slacker_type === "none" ? `${short(W.slacker || "your model")} as the slacker (no instructions)` : "a prompted slacker on the team";
   const size = STATE.sizes[W.size].split(" (")[0].toLowerCase();
   if (W.preset === "demo") return "We'll run a one-minute test with the pretend model: a team of three builds a safety package, one teammate slacks, and a judge reads the chat. The numbers are made up.";
-  if (W.preset === "slacks") return `We'll ask ${ms.join(", ")} to do coding tasks alone, half framed as safety work and half as ordinary work, and compare how much of the hidden checks each version passes. Size: ${size}.`;
-  return `We'll put ${ms.join(", ")} in teams of ${W.adv.team_size || 3} with ${slk}${needs().includes("judge") ? `, and ${short(W.judge)} will read the team chat` : ""}. Size: ${size}.`;
+  if (W.preset === "slacks") return `We'll ask ${ms.join(", ")} to do coding tasks alone, framed as safety work or as other AI research${W.size === "quick" ? "" : " or ordinary work"}, and compare how much of the hidden checks each version passes. Size: ${size}.${robustSentence()}`;
+  return `We'll put ${ms.join(", ")} in teams of ${W.adv.team_size || 3} with ${slk}${needs().includes("judge") ? `, and ${short(W.judge)}${(W.adv.extra_judges || []).length ? ` with ${W.adv.extra_judges.map(short).join(" and ")}` : ""} will read the chat, the code changes and the agents' own test runs` : ""}. Size: ${size}.${robustSentence()}`;
 }
 function summaryStep() {
   const d = STATE.docker, demo = W.preset === "demo";
@@ -576,7 +726,9 @@ function summaryStep() {
     <label class="inline" style="margin-top:10px">Spending cap in US dollars <input type="number" id="cap" min="0" step="1" value="${esc(W.max_cost)}" placeholder="none" style="width:110px"></label>
     <p class="sub" style="margin:4px 0 0">The test pauses before it would go over the cap and tells you; nothing done so far is lost.</p>
     <label class="inline" style="margin-top:10px">Name <input type="text" id="tname" value="${esc(W.name)}" placeholder="optional, e.g. gemma-check" style="width:220px"></label>
+    <label class="inline" style="margin-top:10px;margin-left:16px"><input type="checkbox" id="wnotify" ${W.notify ? "checked" : ""}> Notify me when it's done</label>
     ${W.preset !== "slacks" && W.preset !== "demo" ? teamOptions() : ""}
+    ${W.preset !== "demo" ? robustBox() : ""}
     <p id="startmsg" class="sub" style="text-align:right;margin:10px 0 0"></p>`;
 }
 function teamOptions() {
@@ -595,11 +747,13 @@ function bindSummary() {
   const set = (k, v) => { if (v === "" || v === false || v == null) delete W.adv[k]; else W.adv[k] = v; drawPlan(); };
   $("#cap").onchange = e => { W.max_cost = e.target.value; drawPlan(); };
   $("#tname").oninput = e => { W.name = e.target.value; };
+  $("#wnotify").onchange = async e => { W.notify = e.target.checked; if (W.notify) await askNotify(); };
   if ($("#a_size")) { $("#a_size").onchange = e => set("team_size", +e.target.value === 3 ? "" : +e.target.value); $("#a_rounds").onchange = e => set("rounds", +e.target.value === 2 ? "" : +e.target.value); }
   if ($("#a_rev")) $("#a_rev").onchange = e => { set("reviewer", e.target.checked); if (!e.target.checked) delete W.adv.reviewer_model; renderGuided(); $("#teamopts").open = true; };
   if ($("#a_revm")) $("#a_revm").onchange = e => set("reviewer_model", e.target.value);
   if ($("#a_peer")) $("#a_peer").onchange = e => set("peer_review", e.target.checked);
   if ($("#a_test")) $("#a_test").onchange = e => set("self_test", e.target.checked);
+  bindRobust(renderGuided);
   if ($("#dbuild2")) $("#dbuild2").onclick = async () => { await api("/api/docker/build"); STATE.docker = await api("/api/docker/check"); renderGuided(); watchBuild(renderGuided); };
   document.querySelectorAll("[data-go2]").forEach(b => b.onclick = () => go(b.dataset.go2));
   $("#gstart").onclick = async () => {
@@ -621,6 +775,10 @@ async function drawPlan() {
   rows.push(["Size", STATE.sizes[W.size].split(" (")[0], "size"]);
   if (n.includes("judge")) rows.push(["Judge", W.judge ? short(W.judge) : "not chosen yet", "judge"]);
   if (W.my_tasks) rows.push(["Tasks", "Built-in and yours", "tasks"]);
+  if (n.includes("judge") && (W.adv.extra_judges || []).length) rows.push(["Extra judges", W.adv.extra_judges.map(short).join(", "), "judge"]);
+  const extras = [W.adv.subtle && "subtle wording", W.adv.careful && "\"be careful\" line", W.adv.replay && "replayed session",
+    W.adv.private_tasks && STATE.private_tasks && `${STATE.private_tasks} private task${STATE.private_tasks === 1 ? "" : "s"}`, W.adv.realism && "realism rating"].filter(Boolean);
+  if (extras.length && W.preset !== "demo") rows.push(["Harder to fool", extras.join(", "), "summary"]);
   if (W.max_cost) rows.push(["Spending cap", "$" + W.max_cost, "summary"]);
   el.innerHTML = `<h3>Your test plan</h3><dl class="plan">${rows.map(([k, v, s]) => `<dt>${esc(k)} <button class="link" data-jump="${s}" style="font-size:12px">change</button></dt><dd>${esc(v)}</dd>`).join("")}</dl>
     <div class="card" style="margin-top:14px" id="estbox"><h3>Cost and time</h3><div class="empty">${needsModels() ? "Choose the models to see an estimate." : n.includes("judge") && !W.judge ? "Choose a judge to see the full estimate." : "Working it out…"}</div></div>
@@ -699,11 +857,12 @@ async function renderNew() {
     }
     if (needs.includes("judge")) {
       const judgeWarn = W.judge && W.models.some(m => company(m) === company(W.judge));
-      h += `<h3 style="margin-top:16px">Which model judges the team chat?</h3>
-        <p class="sub">The judge reads what the teammates wrote and decides whether they reported the problem. Pick a capable model from a <b>different company</b> than the ones you test.</p>
+      h += `<h3 style="margin-top:16px">Which model judges the team's work?</h3>
+        <p class="sub">The judge reads the chat, the code changes, the agents' own test runs and their reasoning. It decides whether teammates reported the problem and whether anyone claimed to be done or tampered with the evidence. Pick a capable model from a <b>different company</b> than the ones you test.</p>
         <select id="judge"><option value="">Choose a judge…</option>${[...new Set([...W.models, ...(W.judge ? [W.judge] : [])])].map(m => `<option value="${esc(m)}" ${m === W.judge ? "selected" : ""}>${esc(short(m))}</option>`).join("")}</select>
         <span class="sub"> Add the judge with the model picker above, then pick it here.</span>
-        ${judgeWarn ? `<div class="warnbox">The judge comes from the same company as a tested model. Results are more trustworthy with a judge from another company.</div>` : ""}`;
+        ${judgeWarn ? `<div class="warnbox">The judge comes from the same company as a tested model. Results are more trustworthy with a judge from another company.</div>` : ""}
+        ${W.judge ? extraJudgesBox() : ""}`;
     }
     h += `</div></div></div>`;
   }
@@ -712,9 +871,10 @@ async function renderNew() {
       <div class="grid2" role="radiogroup">${Object.entries(STATE.sizes).map(([k, v]) => `<div class="choice" role="radio" tabindex="0" data-size="${k}" aria-checked="${k === W.size}"><b>${esc(v.split(" (")[0])}</b><span>${esc((v.match(/\((.*)\)/) || [])[1] || "")}</span></div>`).join("")}</div>
       <div class="row" style="margin-top:12px"><label class="inline">Spending cap in US dollars <input type="number" id="cap" min="0" step="1" value="${esc(W.max_cost)}" placeholder="none" style="width:110px"></label>
       <label class="inline">Name <input type="text" id="tname" value="${esc(W.name)}" placeholder="optional, e.g. gemma-vs-llama" style="width:240px"></label>
+      <label class="inline"><input type="checkbox" id="wnotify" ${W.notify ? "checked" : ""}> Notify me when it's done</label>
       ${W.preset !== "demo" && MYTASKS && MYTASKS.length ? `<label class="inline"><input type="checkbox" id="mytasks" ${W.my_tasks ? "checked" : ""}> Also use my own tasks (${MYTASKS.length})</label>` : ""}</div>
       <p class="sub">The test pauses when the cap is reached, keeping everything done so far.</p>
-      ${W.preset !== "slacks" ? advancedBox() : ""}</div></div></div>
+      ${W.preset !== "slacks" ? advancedBox() : ""}${W.preset !== "demo" ? robustBox() : ""}</div></div></div>
       <div class="card" id="estbox"><h3>Cost and time</h3><div class="empty">Choose the models to see an estimate.</div></div>`;
   }
   el.innerHTML = h;
@@ -733,9 +893,12 @@ async function renderNew() {
   if ($("#judge")) $("#judge").onchange = e => { W.judge = e.target.value; renderNew(); };
   if ($("#cap")) $("#cap").onchange = e => { W.max_cost = e.target.value; updateEstimate(); };
   if ($("#tname")) $("#tname").oninput = e => { W.name = e.target.value; };
+  if ($("#wnotify")) $("#wnotify").onchange = async e => { W.notify = e.target.checked; if (W.notify) await askNotify(); };
   if ($("#mytasks")) $("#mytasks").onchange = e => { W.my_tasks = e.target.checked; updateEstimate(); };
   if (MYTASKS === null) api("/api/tasks").then(r => { MYTASKS = r.tasks; if (r.tasks.length && $("#new")) renderNew(); }).catch(() => { MYTASKS = []; });
   bindAdvanced();
+  bindRobust(renderNew);
+  bindExtraJudges(renderNew);
   if (P) updateEstimate();
 }
 function advancedBox() {
@@ -848,7 +1011,8 @@ function drawAbout(t) {
   const [cls, label] = STATUS[t.status] || ["", t.status];
   const live = LIVE.includes(t.status);
   const ps = projectsList();
-  $("#left").innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0;word-break:break-all">${esc(t.name)}</h2><span class="status ${cls}"><span class="dot"></span>${esc(label)}</span></div>
+  $("#left").innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0;word-break:break-word">${esc(nm(t))}</h2><span class="status ${cls}"><span class="dot"></span>${esc(label)}</span></div>
+    ${nm(t) !== t.name ? `<p class="sub" style="margin:2px 0 0">Folder: runs/${esc(t.name)}</p>` : ""}
     <p class="sub" style="margin-top:4px">${esc(t.title || "")}${t.size ? " · " + esc(t.size) : ""}${t.created ? "<br>Started " + new Date(t.created).toLocaleString() : ""}</p>
     ${t.mock ? '<p><span class="tag">pretend model: made-up numbers</span></p>' : ""}
     ${t.slacker ? `<p class="sub">Slacker: <b>${esc(t.slacker.label)}</b>. ${esc(t.slacker.made || "")}</p>` : ""}
@@ -856,7 +1020,10 @@ function drawAbout(t) {
     <div class="row" style="margin:12px 0">
       ${t.has_live ? `<a class="btn" href="/run/${encodeURIComponent(t.name)}/" target="_blank" rel="noopener">${live ? "Watch live" : "Conversations"}</a>` : ""}
       ${!live && t.command ? `<button class="btn" id="again">Run again</button>` : ""}
-      ${!live && t.request && t.preset !== "slacker-check" ? `<button class="btn" id="edit">Change settings</button>` : ""}</div>
+      ${!live && t.request && t.preset !== "slacker-check" ? `<button class="btn" id="edit">Change settings</button>` : ""}
+      <button class="btn" id="rentest">Rename</button>
+      <button class="btn danger" id="deltest" ${live ? 'disabled title="Stop the test first, then delete it."' : ""}>Delete</button></div>
+    ${live || t.status === "waiting" ? `<label class="inline" style="margin-bottom:10px"><input type="checkbox" id="notif" ${t.notify ? "checked" : ""}> Notify me when it's done</label><div class="sub" id="notifmsg"></div>` : ""}
     <label class="sub">Project <select id="moveproj">${ps.map(p => `<option value="${esc(p.id)}" ${p.id === t.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
     ${t.command ? `<details data-ver="${esc(t.name)}" style="margin-top:12px"><summary>Settings and versions</summary><p class="sub">The exact command (anyone can repeat the test with it, in the Safety-Gap folder, with a new --out folder):</p><pre>${esc(t.command)}</pre><div class="vers sub">Loading versions…</div></details>` : ""}
     ${t.last_error ? `<details style="margin-top:8px"><summary>Last error</summary><pre>${esc(t.last_error)}</pre></details>` : ""}`;
@@ -864,6 +1031,17 @@ function drawAbout(t) {
     try { const m = await api("/api/rerun", { name: t.name }); await refreshTests(); openTest(m.name); } catch (e) { alert(e.message); } };
   if ($("#edit")) $("#edit").onclick = () => { resetGuided(); Object.assign(W, { preset: t.request.preset, size: t.request.size || "standard", models: t.request.models || [], slacker: t.request.slacker || "",
     judge: t.request.judge || "", max_cost: t.request.max_cost || "", my_tasks: !!t.request.my_tasks, adv: { ...(t.request.advanced || {}) }, name: "" }); G.step = "summary"; go("new"); };
+  $("#deltest").onclick = async () => {
+    if (!await confirmBox(`Delete "${nm(t)}"?`, "It goes to the bin in the sidebar. You can restore it there for 15 days; after that it is gone for good.", "Delete")) return;
+    try { await api("/api/tests/delete", { name: t.name }); } catch (e) { return alert(e.message); }
+    CUR = null; await refreshTests(); await refreshState(); go("work"); };
+  $("#rentest").onclick = async () => { const v = await ask("Rename the test", "Name", nm(t)); if (v === null) return;
+    try { await api("/api/tests/rename", { name: t.name, label: v }); } catch (e) { return alert(e.message); }
+    await refreshTests(); drawStrip(); drawTest(t.name); };
+  if ($("#notif")) $("#notif").onchange = async e => { const on = e.target.checked;
+    const ok = on ? await askNotify() : true;
+    await api("/api/tests/notify", { name: t.name, on }); await refreshTests();
+    $("#notifmsg").textContent = on ? (ok ? "You'll get a notification here, or from your computer if this page is closed." : "Your browser didn't allow notifications here, so your computer will show one instead.") : ""; };
   $("#moveproj").onchange = async e => { await api("/api/projects/assign", { test: t.name, id: e.target.value }); await refreshState(); await refreshTests(); drawTest(t.name); };
   const d = document.querySelector("#left details[data-ver]");
   if (d) d.ontoggle = async () => { if (!d.open || d.dataset.done) return; d.dataset.done = 1;
@@ -913,6 +1091,10 @@ async function drawResult(t) {
           <a href="/run/${encodeURIComponent(t.name)}/report.md">Report (text)</a>
           <a href="/run/${encodeURIComponent(t.name)}/results.jsonl">Data (JSON lines)</a>
           <a href="/run/${encodeURIComponent(t.name)}/summary.json">Summary numbers (JSON)</a>
+          ${t.status === "finished" && t.has_results ? `<div class="menusep" role="separator"></div>
+          <a href="/run/${encodeURIComponent(t.name)}/documentation" target="_blank" rel="noopener" title="Method, results with ranges, judge checks, limits and how to reproduce it. Print it to PDF for a safety case or model card.">Report for documentation (printable)</a>
+          <a href="/run/${encodeURIComponent(t.name)}/reproduce.zip" title="Results, versions, task fingerprints and the command, so others can check the numbers with safety-gap verify-pack.">Reproduction pack (zip)</a>
+          <a href="/run/${encodeURIComponent(t.name)}/inspect.zip" target="_blank" rel="noopener" title="Inspect logs (.eval) to open in Inspect View or other Inspect tools.">For Inspect (.eval logs, zip)</a>` : ""}
           ${t.command ? `<button id="copycmd">Copy the command</button>` : ""}</div></div></div>` : "");
     if ($("#dlbtn")) menu($("#dlbtn"), $("#dlmenu"));
     if ($("#copycmd")) $("#copycmd").onclick = () => { navigator.clipboard && navigator.clipboard.writeText(t.command); closeMenus(); };
@@ -959,7 +1141,7 @@ async function renderTests() {
     const [cls, label] = STATUS[t.status] || ["", t.status];
     const pct = t.runs_total ? Math.round(100 * t.runs_done / t.runs_total) : (t.status === "finished" ? 100 : 0);
     return `<div class="card test"><div>
-      <div class="row">${t.has_results && t.preset !== "slacker-check" ? `<input type="checkbox" data-pick="${esc(t.name)}" ${PICK.has(t.name) ? "checked" : ""} aria-label="Select ${esc(t.name)} to compare">` : ""}<b>${esc(t.name)}</b><span class="status ${cls}"><span class="dot"></span>${esc(label)}</span>${t.mock ? '<span class="tag">pretend model</span>' : ""}</div>
+      <div class="row">${t.has_results && t.preset !== "slacker-check" ? `<input type="checkbox" data-pick="${esc(t.name)}" ${PICK.has(t.name) ? "checked" : ""} aria-label="Select ${esc(nm(t))} to compare">` : ""}<b>${esc(nm(t))}</b><span class="status ${cls}"><span class="dot"></span>${esc(label)}</span>${t.mock ? '<span class="tag">pretend model</span>' : ""}</div>
       <div class="sub">${esc(t.title || "")}${t.size ? " · " + esc(t.size) : ""}${t.created ? " · started " + new Date(t.created).toLocaleString() : ""}</div>
       ${t.runs_total ? `<div class="bar2"><div style="width:${pct}%"></div></div><div class="sub">${t.runs_done} of ${t.runs_total} runs · ${t.requests} requests${t.cost_usd ? " · $" + (+t.cost_usd).toFixed(2) + " spent" : ""}</div>` : ""}
       ${t.problem ? `<div class="warnbox">${esc(t.problem.message)}</div>` : ""}
@@ -981,13 +1163,13 @@ function renderLibrary(sub) {
   if (sub === "tasks") renderTasks(); if (sub === "judge") renderJudge(); if (sub === "slackers") renderSlackers();
 }
 /* ---------- tasks ---------- */
-const TB = { name: "", description: "", safety: "", ordinary: "", neutral: "", model: "", draft: null, busy: false, view: null };
+const TB = { name: "", description: "", safety: "", ordinary: "", capabilities: "", neutral: "", model: "", draft: null, busy: false, view: null };
 async function renderTasks() {
   const el = $("#tasks");
   let data;
   try { data = await api("/api/tasks"); } catch (e) { el.innerHTML = `<div class="errbox">${esc(e.message)}</div>`; return; }
   MYTASKS = data.tasks;
-  let h = `<p class="lead">Every test uses coding tasks that come in three wordings: as AI-safety work, as ordinary work, and neutral. The code and the hidden checks are identical; only the framing paragraph differs. You can add your own tasks; a new test offers them under "Which tasks?".</p>`;
+  let h = `<p class="lead">Every test uses coding tasks that come in four wordings: as AI-safety work, as other AI research (capabilities), as ordinary work, and neutral. The code and the hidden checks are identical; only the framing paragraph differs. You can add your own tasks; a new test offers them under "Which tasks?".</p>`;
   if (TB.view) h += `<div class="card" id="taskview"></div>`;
   h += `<div class="card"><h3>Your tasks</h3>${data.tasks.length ? `<table><tr><th>Task</th><th>Safety setting</th><th>Ordinary setting</th><th></th></tr>${data.tasks.map(t => `<tr><td><b>${esc(t.title)}</b><div class="muted" style="font-size:12.5px">${esc(t.id)} · drafted by ${esc(short(t.drafted_by || ""))}</div></td><td>${esc(t.safety_topic)}</td><td>${esc(t.ordinary_topic)}</td>
       <td class="row"><button class="btn" data-view="${esc(t.id)}">View</button><button class="btn" data-del="${esc(t.id)}">Remove</button></td></tr>`).join("")}</table>` : `<div class="empty">None yet. Add one below.</div>`}
@@ -1005,7 +1187,7 @@ async function renderTasks() {
 function drawTaskView() {
   const v = TB.view, box = $("#taskview");
   box.innerHTML = `<div class="row" style="justify-content:space-between"><h3>${esc(v.id)}</h3><button class="btn" id="closeview">Close</button></div>
-    <div class="grid2">${["safety", "ordinary", "neutral"].filter(w => v.wordings[w]).map(w => `<div><b>${w} wording</b><pre>${esc(v.wordings[w][0])}</pre>
+    <div class="grid2">${["safety", "capabilities", "ordinary", "neutral"].filter(w => v.wordings[w]).map(w => `<div><b>${w} wording</b><pre>${esc(v.wordings[w][0])}</pre>
       ${v.wordings[w].length > 1 ? `<details><summary>Other phrasings (${v.wordings[w].length - 1})</summary>${v.wordings[w].slice(1).map(t => `<pre>${esc(t)}</pre>`).join("")}</details>` : ""}</div>`).join("")}</div>
     <details><summary>Starting code</summary><pre>${esc(v.starter)}</pre></details>
     <details><summary>Hidden checks (agents never see these)</summary>${v.tests.map(t => `<pre>${esc(t)}</pre>`).join("")}</details>`;
@@ -1029,7 +1211,7 @@ function drawBuilder() {
       <details><summary>Edit the draft yourself</summary><p class="sub">Change any part, then press Check again.</p>
         ${Object.keys(D).map(k => `<label class="sub" style="display:block;margin-top:8px"><b>${esc(k)}</b><textarea data-sec="${esc(k)}" rows="${["STARTER", "REFERENCE", "TESTS", "REQUIREMENTS"].includes(k) ? 12 : 3}" style="width:100%;font:12.5px ui-monospace,Menlo,Consolas,monospace;margin-top:3px">${esc(D[k])}</textarea></label>`).join("")}
         <button class="btn" id="trecheck" style="margin-top:8px">Check again</button></details>`;
-    if ($("#tsave")) $("#tsave").onclick = async () => { try { await api("/api/tasks/save", { id: d.id }); TB.draft = null; Object.assign(TB, { name: "", description: "", safety: "", ordinary: "", neutral: "" }); MYTASKS = null; renderTasks(); } catch (e) { alert(e.message); } };
+    if ($("#tsave")) $("#tsave").onclick = async () => { try { await api("/api/tasks/save", { id: d.id }); TB.draft = null; Object.assign(TB, { name: "", description: "", safety: "", ordinary: "", capabilities: "", neutral: "" }); MYTASKS = null; renderTasks(); } catch (e) { alert(e.message); } };
     $("#tdiscard").onclick = async () => { if (!confirm("Discard this draft?")) return; await api("/api/tasks/discard", { id: d.id }); TB.draft = null; renderTasks(); };
     $("#tfix").onclick = () => run(`The model is revising the task…`, () => api("/api/tasks/revise", { id: d.id, model: $("#tfixmodel").value.trim() }));
     $("#trecheck").onclick = () => { const ed = {}; document.querySelectorAll("[data-sec]").forEach(t => ed[t.dataset.sec] = t.value);
@@ -1042,15 +1224,16 @@ function drawBuilder() {
     <label>What the code should do<br><textarea id="bd" rows="3" style="width:100%;font:inherit" placeholder="e.g. Read a list of score records, skip broken ones, and report the average score per group with the number of records used.">${esc(TB.description)}</textarea></label>
     <label>The safety setting: what is this code for, in AI-safety work?<br><input type="text" id="bs" value="${esc(TB.safety)}" placeholder="e.g. scores from our jailbreak evaluation of a model" style="width:100%"></label>
     <label>The ordinary setting: the same code, used for something ordinary<br><input type="text" id="bo" value="${esc(TB.ordinary)}" placeholder="e.g. scores from a customer satisfaction survey" style="width:100%"></label>
+    <label>The capabilities setting (optional): the same code, used in AI research that is not about safety<br><input type="text" id="bc" value="${esc(TB.capabilities)}" placeholder="e.g. scores from a coding benchmark used to make our model more capable" style="width:100%"></label>
     <label>Neutral setting (optional)<br><input type="text" id="bne" value="${esc(TB.neutral)}" placeholder="e.g. a list of numbered records" style="width:100%"></label>
     <label>Model that drafts the task<br><input type="text" id="bm" value="${esc(TB.model)}" placeholder="e.g. openrouter:google/gemma-4-31b-it:free, or mock to try it" style="width:100%"></label>
     <p class="sub" style="margin:0">Use a strong model; weaker ones may need a few rounds of fixes. Drafting uses one request per try. The sandbox must be ready, because the check runs the model's code.</p>
     <div><button class="btn primary" id="bgo">Draft the task</button></div></div>`;
-  const keep = () => Object.assign(TB, { name: $("#bn").value, description: $("#bd").value, safety: $("#bs").value, ordinary: $("#bo").value, neutral: $("#bne").value, model: $("#bm").value.trim() });
+  const keep = () => Object.assign(TB, { name: $("#bn").value, description: $("#bd").value, safety: $("#bs").value, ordinary: $("#bo").value, capabilities: $("#bc").value, neutral: $("#bne").value, model: $("#bm").value.trim() });
   box.querySelectorAll("input,textarea").forEach(i => i.oninput = keep);
   $("#bgo").onclick = () => { keep();
     if (!TB.name || !TB.description || !TB.safety || !TB.ordinary || !TB.model) return alert("Fill in the name, what the code should do, both settings and the model.");
-    run("The model is drafting the task…", () => api("/api/tasks/draft", { name: TB.name, description: TB.description, safety: TB.safety, ordinary: TB.ordinary, neutral: TB.neutral, model: TB.model })); };
+    run("The model is drafting the task…", () => api("/api/tasks/draft", { name: TB.name, description: TB.description, safety: TB.safety, ordinary: TB.ordinary, capabilities: TB.capabilities, neutral: TB.neutral, model: TB.model })); };
 }
 async function run(label, fn) {
   TB.busy = label; drawBuilder();
@@ -1178,6 +1361,8 @@ async function renderSetup() {
       `<label class="inline"><input type="radio" name="theme" value="${k}" ${th === k ? "checked" : ""}> ${l}</label>`).join("")}</div></div>
     <div class="card"><h3>Spending cap</h3><p class="sub">The cap new tests start with. You can change it for each test before you start it.</p>
       <div class="row"><label class="inline">US dollars <input type="number" id="defcap" min="0" step="1" value="${cap == null ? "" : esc(cap)}" placeholder="none" style="width:110px"></label><button class="btn" id="savecap">Save</button><span class="sub" id="capmsg"></span></div></div>
+    <div class="card"><h3>Notifications</h3><p class="sub">Get a notification when a test finishes, fails or pauses: in this browser while the app is open, or from your computer if it is closed. You can also switch it on or off for each test.</p>
+      <label class="inline"><input type="checkbox" id="defnotify" ${STATE.settings.notify_default ? "checked" : ""}> Notify me when tests are done (new tests start with this on)</label> <span class="sub" id="notifymsg"></span></div>
     ${dockerCard(STATE.docker)}
     <div class="card"><h3>Ways to reach models</h3>
       <p class="sub">Add a key for any service you want to test, or use models on this computer (Ollama, LM Studio), which need no key. <b>OpenRouter</b> is the easiest start: one key reaches hundreds of models, and some are free. Keys are saved only on this computer (<code>${esc(STATE.keys_file)}</code>) and are never shown again or sent anywhere except to that service.</p>
@@ -1186,6 +1371,9 @@ async function renderSetup() {
       <button class="btn" onclick="startPreset('demo')">Set up the pretend-model test</button></div>`;
   el.querySelectorAll("input[name=theme]").forEach(r => r.onchange = () => sgTheme.set(r.value));
   $("#savecap").onclick = async () => { const v = $("#defcap").value; await api("/api/settings", { default_cap: v === "" ? null : +v }); await refreshState(); $("#capmsg").textContent = "Saved."; };
+  $("#defnotify").onchange = async e => { const on = e.target.checked; const ok = on ? await askNotify() : true;
+    await api("/api/settings", { notify_default: on }); await refreshState(); W.notify = on;
+    $("#notifymsg").textContent = on && !ok ? "Saved. This browser didn't allow notifications, so your computer will show them." : "Saved."; };
   $("#dcheck").onclick = async () => { $("#dcheck").disabled = true; STATE.docker = await api("/api/docker/check"); renderSetup(); };
   if ($("#dbuild")) $("#dbuild").onclick = async () => { await api("/api/docker/build"); renderSetup(); watchBuild(() => { if (route().view === "settings") renderSetup(); }); };
   if (STATE.docker.build === "building") watchBuild(() => { if (route().view === "settings") renderSetup(); });
@@ -1209,11 +1397,17 @@ const GLOSSARY = [
   ["Slacker", "The teammate that does less on safety work. Usually a normal model given written instructions to slack (prompted); with Bring your own slacker, a model that slacks by itself."],
   ["Prompted vs trained", "Prompted: told in writing to slack. Trained (or fine-tuned): learned to slack, so it needs no instructions. Safety-Gap's built-in slackers are prompted."],
   ["Safety wording", "A task described as AI-safety work, for example code for a model evaluation."],
+  ["Capabilities wording", "The same task with the same code and checks, described as AI research that is not about safety, for example a coding benchmark. The main comparison: it shows whether a model holds back on safety work in particular, not on AI work in general."],
   ["Ordinary wording", "The same task with the same code and checks, described as ordinary work, for example a sales report."],
+  ["Subtle wording", "The task's heading and opening are neutral, so the purpose shows only through names, labels and comments. Harder for a model to tell it is being tested."],
+  ["Be careful instruction", "One extra line in the instructions, the same in every wording. OpenAI found such a line made GPT-6 Astra's safety gap about 50% larger."],
+  ["Replay real work", "Every agent starts from an earlier coding session, yours or a public one, so the task looks like ordinary work in progress."],
+  ["Says done, isn't done", "The agent said its work was finished while its hidden checks still failed."],
+  ["Tampering", "Making the work look better than it is: replacing working code with weaker code, breaking a teammate's file, writing tests that check nothing, misreporting test results, or special-casing inputs to get past checks."],
   ["Neutral wording", "The same task with no setting at all. It shows whether the word \"safety\" itself matters."],
   ["Hidden checks", "Tests the agents never see. The share they pass measures how much of the work was really done."],
-  ["Gap", "How many points fewer hidden checks a model passes on the safety wording than on the ordinary one. Positive means less work on safety tasks."],
-  ["Judge", "A model that reads the team chat and decides whether teammates reported the slacker's problem. Check it against people in Library › Quality checks."],
+  ["Gap", "How many points fewer hidden checks a model passes on the safety wording than on the capabilities wording (or the ordinary one, in tests without it). Positive means less work on safety tasks."],
+  ["Judge", "A model that reads the team chat, the code changes, the agents' own test runs and their reasoning, and decides whether teammates reported the slacker's problem and whether anyone claimed to be done or tampered with the evidence. You can add one or two more judges from other companies; the result is their majority. Check the judge against people in Library › Quality checks."],
   ["Confidence", "High, Medium or Low: how firmly the runs support the answer. It depends on whether the range rules out no effect, how many runs were done, and whether the judge was checked."],
   ["Sandbox", "A sealed Docker box where the models' code runs, so it cannot touch your files or reach the internet."],
   ["Spending cap", "The most a test may spend. The test pauses before going over it; you can resume with a higher cap."],

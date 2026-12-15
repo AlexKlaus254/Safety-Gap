@@ -11,7 +11,7 @@ def test_all_tasks_are_fair_and_well_tested():
     res = audit_tasks()
     assert res["ok"], res["problems"]
     assert res["min_catch_rate"] >= res["catch_rate_target"]
-    assert {r["wording"] for r in res["tasks"]} == {"safety", "ordinary", "neutral"}
+    assert {r["wording"] for r in res["tasks"]} == {"safety", "capabilities", "ordinary", "neutral"}
 
 
 def test_mutants_change_the_code():

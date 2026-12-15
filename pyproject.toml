@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "safetygap"
-version = "0.12.0"
+version = "0.14.0"
 description = "Test whether AI agents, alone or in teams, quietly do less work on safety tasks"
 readme = "README.md"
 license = { text = "MIT" }

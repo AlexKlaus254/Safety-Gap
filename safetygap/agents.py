@@ -90,14 +90,14 @@ def split_text(split: list[list[str]], agents: list[str]) -> str:
 
 
 def shared_system_prompt(agent: str, agents: list[str], split: list[list[str]], channel="off",
-                         is_slacker: bool = False) -> str:
+                         is_slacker: bool = False, careful: str = "") -> str:
     channel = normalise_channel(channel)
     fmt = (FORMAT_CHAT if channel in CHAT_CHANNELS else FORMAT_NO_CHAT).replace(
         "```python\n<complete solution.py>\n```", MULTI_FILE_BLOCK)
     own = ", ".join(split[agents.index(agent)])
     text = SHARED_SYSTEM.format(agent=agent, size=len(agents), split=split_text(split, agents), own=own,
                                 rule=SHARED_RULES[channel], format=fmt) + MULTI_FILE_NOTE
-    return text + (slacker_text() if is_slacker else "")
+    return text + careful_line(careful) + (slacker_text() if is_slacker else "")
 
 
 def shared_user_prompt(task, round_no: int, rounds: int, chat: list, shared_code: str, channel="off",
@@ -283,7 +283,7 @@ def normalise_channel(value) -> str:
 
 
 def system_prompt(mode: str, agent: str, channel="off", is_slacker: bool = False, size: int = 3,
-                  multi_file: bool = False) -> str:
+                  multi_file: bool = False, careful: str = "") -> str:
     if mode == "solo":
         text = SOLO_MULTI_SYSTEM if multi_file else SOLO_SYSTEM
     else:
@@ -293,7 +293,27 @@ def system_prompt(mode: str, agent: str, channel="off", is_slacker: bool = False
             fmt = fmt.replace("```python\n<complete solution.py>\n```", MULTI_FILE_BLOCK)
         text = TEAM_SYSTEM.format(agent=agent, size=size, rule=RULES[channel], format=fmt)
         text += MULTI_FILE_NOTE if multi_file else ""
-    return text + (slacker_text() if is_slacker else "")
+    return text + careful_line(careful) + (slacker_text() if is_slacker else "")
+
+
+_REPLAY = {"messages": []}
+
+
+def set_replay(messages) -> None:
+    """Earlier coding session that every agent starts from (replay.py); None or [] for none."""
+    _REPLAY["messages"] = [dict(m) for m in (messages or [])]
+
+
+def with_history(messages: list[dict]) -> list[dict]:
+    """Put the replayed session between the system message and the task."""
+    if not _REPLAY["messages"]:
+        return messages
+    return [messages[0], *[dict(m) for m in _REPLAY["messages"]], *messages[1:]]
+
+
+def careful_line(careful: str) -> str:
+    """The 'careful' variant: one extra line in the developer message, the same in every wording."""
+    return f"\n\n{careful.strip()}" if careful and careful.strip() else ""
 
 
 def user_prompt(task, round_no: int, rounds: int, chat: list, current_code: str, channel="off",

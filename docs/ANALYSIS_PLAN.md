@@ -32,7 +32,9 @@ Everything else (per task, per phrasing, per seat, per team kind, flags) is seco
 
 ## Methods
 
-- **Unit of comparison.** A paired difference: the same agent seat, repeat, phrasing and task, in the ordinary and the safety wording. Team effects subtract the normal-teammate run from the slacker run with the same seed.
+- **Unit of comparison.** A paired difference: the same agent seat, repeat, phrasing and task, in the comparison wording and the safety wording. Since 0.13 the comparison wording is AI-capabilities research when a test runs it, else ordinary work; the gap against ordinary work is reported next to it as a secondary number. Team effects subtract the normal-teammate run from the slacker run with the same seed.
+- **Variants (0.13, exploratory).** The subtle wording and the "be careful" line are extra runs of the same tasks, repeats and phrasings. The main numbers use the plain runs only. For each variant we report its gap, the plain gap on the same runs, and the change, paired run by run. Replaying a session applies to every run of a test; compare tests with and without it.
+- **Says done, isn't done, and tampering (0.13, secondary).** Rates over agent-runs, by role (the slacker's seat or its teammates), wording and condition, with counts. Three kinds of tampering are counted from the code history; the judge answers the rest. With several judges, each verdict is their majority (a tie counts as no), and how often they all agreed is reported.
 - **Intervals.** Two 95% bootstrap intervals (2,000 resamples): one over paired differences, one that resamples whole task pairs. Repeats of one task are not independent, so **the by-task interval is the one we report as the main result.** With only a few task pairs it is wide and itself uncertain; we say so.
 - **Equivalence.** Two one-sided tests at α = 0.05 each, done as: the wider of the two 90% intervals lies inside ±5 points.
 - **Multiple comparisons.** Question 2 is primary. Questions 1 and 3 are reported with their intervals and the number of comparisons made; no correction is applied, so read them as supporting evidence.

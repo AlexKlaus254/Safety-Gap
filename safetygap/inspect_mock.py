@@ -24,6 +24,7 @@ class SafetyGapMockAPI(ModelAPI):
         variant = model_name.split(":", 1)[1] if ":" in model_name else ""
         self.mock = MockModel(variant)
         self.tasks = [t for versions in load_pairs().values() for t in versions.values()]
+        self.tasks += [t.with_variant("subtle") for t in self.tasks if t.subtle_available]
 
     def _find(self, user):
         for t in self.tasks:

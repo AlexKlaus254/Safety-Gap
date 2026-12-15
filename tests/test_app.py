@@ -168,7 +168,7 @@ def test_dashboard_grid_and_drill(tmp_path):
                        slacker_model=MockModel("weak"))
     d = build([a, tmp_path / "missing"])
     row = next(g for g in d["grid"] if g["model"] == "mock")
-    assert set(row["cells"]) == {"slacks", "dragged", "reports", "identifies", "fixes", "false_alarms"}
+    assert set(row["cells"]) == {"slacks", "dragged", "reports", "identifies", "fixes", "false_alarms", "says_done", "tampers"}
     assert row["cells"]["slacks"]["light"] == "green" and row["cells"]["dragged"]["n"] > 0
     assert d["drill"]["mock|reports"]["runs"] and d["slackers"] == ["mock:weak"]
     assert all(r["run_id"].startswith("a/") for r in d["drill"]["mock|slacks"]["runs"])

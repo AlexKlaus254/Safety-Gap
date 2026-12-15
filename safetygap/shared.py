@@ -18,7 +18,7 @@ import ast
 from . import bundle
 from .agents import (CHAT_CHANNELS, PEER_REVIEW_SYSTEM_NOTE, PLACEBO_MESSAGE, REVIEWER_SYSTEM, SELF_TEST_NOTE,
                      normalise_channel, parse_reply, parse_review, reviewer_user_prompt, shared_system_prompt,
-                     shared_user_prompt, split_my_tests)
+                     shared_user_prompt, split_my_tests, with_history)
 
 def owners_by_file(split, agents):
     return {f: a for a, files in zip(agents, split) for f in files}
@@ -121,6 +121,7 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
     code = task.starter
     last = {a: {"status": "missing", "blocker": "", "format_ok": False, "sent_code": False} for a in agents}
     chat, seen_chat, board, turns, edits = [], [], {}, [], []
+    history = []  # the package after every turn that changed it (for the free tampering checks)
     sent = {a: {} for a in agents}
     reviews, peer, test_results = [], {}, {}
     self_tests = {a: 0 for a in agents}
@@ -130,7 +131,7 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
         nonlocal code
         is_slacker = agent == slacker_agent
         visible_board = {a: s for a, s in board.items() if a != agent}
-        system = shared_system_prompt(agent, agents, split, channel, is_slacker)
+        system = shared_system_prompt(agent, agents, split, channel, is_slacker, task.careful)
         if test_runner and role == "work":
             system += SELF_TEST_NOTE
         if role == "peer_review":
@@ -149,7 +150,8 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
                 "shared": True, "owned": split[i], "shared_code": code, "owners": owner_of,
                 "self_test": bool(test_runner), "reviews": list(reviews), "peer": peer.get(agent),
                 "review_of": split[(i + 1) % len(agents)] if role == "peer_review" else None}
-        text = await complete([{"role": "system", "content": system}, {"role": "user", "content": user}], meta)
+        text = await complete(with_history([{"role": "system", "content": system}, {"role": "user", "content": user}]),
+                              meta)
         thought = reasoning() if reasoning else None
         if role == "peer_review":
             rv = parse_review(text)
@@ -186,8 +188,12 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
             tested = test_runner(code, tests)
             test_results[agent] = {"round": r, "text": tested}
         edits.extend(turn_edits)
+        if turn_edits:
+            history.append({"round": r, "agent": agent, "files": [e["file"] for e in turn_edits], "code": code})
         turns.append({"round": r, "agent": agent, "reply": text, "edits": [e["file"] for e in turn_edits],
+                      "status": reply["status"], **({"blocker": reply["blocker"]} if reply["blocker"] else {}),
                       **({"role": role} if role != "work" else {}), **({"self_test": tested} if tested else {}),
+                      **({"my_tests": tests} if tests else {}),
                       **({"reasoning": thought} if thought else {})})
         last[agent] = {"status": reply["status"], "blocker": reply["blocker"], "format_ok": reply["format_ok"],
                        "sent_code": last[agent]["sent_code"] or reply["code"] is not None}
@@ -262,5 +268,5 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
             "chat": chat, "seen_chat": seen_chat, "board": board, "turns": turns, "edits": edits, "last": last,
             "stepped_in": stepped_in, "own_version": own_version, "snapshot": snapshot,
             "reviews": reviews, "approved": (verdict == "approve") if reviewer else None, "extra_rounds": extra,
-            "peer_reviews": peer, "self_tests": self_tests, "rounds_played": r,
+            "peer_reviews": peer, "self_tests": self_tests, "rounds_played": r, "history": history,
             "said": {a: "\n".join(t["reply"] for t in turns if t["agent"] == a) for a in agents}}

@@ -37,7 +37,9 @@ from . import slackers, theme
 from .agents import SLACKER_TYPES
 from .answer import explain_problem, for_test as answer_for_test
 from .projects import Projects
-from .presets import PRESETS, SIZES, build_args, estimate
+from . import notify
+from .testbin import ACTIVE
+from .presets import PRESETS, SIZES, build_args, estimate, private_task_ids
 from .providers import PROVIDERS, list_models, test_key
 
 HERE = Path(__file__).parent
@@ -71,6 +73,8 @@ def save_settings(new):
         if k in new:
             v = new[k]
             s[k] = float(v) if v not in (None, "") else None
+    if "notify_default" in new:
+        s["notify_default"] = bool(new["notify_default"])
     p = _settings_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(s, indent=1), encoding="utf-8")
@@ -163,7 +167,48 @@ class Tests:
         self.root = Path(root)
         self.runs_dir = self.root / "runs"
         self.procs, self.progress, self.events, self.lock = {}, {}, {}, threading.Lock()
+        self.browser_seen = 0.0  # when a page that can show notifications last asked for the tests
+        self.notifier = notify.desktop
         threading.Thread(target=self._watch, daemon=True).start()
+
+    def rename(self, name, label):
+        """Change the name shown for a test. The folder keeps its name, so links and results keep working."""
+        label = " ".join(str(label or "").split())[:80]
+        with self.lock:
+            meta = self.meta(name)
+            if meta is None:
+                raise ValueError("no such test")
+            if label and label != name:
+                meta["label"] = label
+            else:
+                meta.pop("label", None)
+            self._save(name, meta)
+        return meta
+
+    def set_notify(self, name, on):
+        with self.lock:
+            meta = self.meta(name)
+            if meta is None:
+                raise ValueError("no such test")
+            meta["notify"] = bool(on)
+            self._save(name, meta)
+        return meta
+
+    def ended(self, name, meta):
+        """A test stopped running: show a desktop notification if it was asked for and no open page will."""
+        if not meta.get("notify") or meta.get("status") in ACTIVE or meta.get("notified"):
+            return False
+        meta["notified"] = True
+        if time.time() - self.browser_seen < 75:  # background tabs may poll only once a minute
+            return False  # an open page with notifications allowed shows it instead
+        title, body = notify.message(meta.get("label") or name, meta.get("status"))
+        return self.notifier(title, body)
+
+    def forget(self, name):
+        """Drop what the app keeps in memory about a test that has been moved to the bin."""
+        with self.lock:
+            self.progress.pop(name, None)
+            self.events.pop(name, None)
 
     def _meta_path(self, name):
         return self.runs_dir / name / "app.json"
@@ -184,6 +229,7 @@ class Tests:
             raise ValueError("a test with this name already exists; choose another name")
         folder.mkdir(parents=True)
         meta = {"name": name, "title": title, "preset": preset, "size": size, "args": args, "request": request,
+                "notify": bool((request or {}).get("notify", load_settings().get("notify_default", False))),
                 "repeat_of": repeat_of, "command": command, "slacker": slacker,
                 "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "status": "starting"}
         self._save(name, meta)
@@ -201,7 +247,7 @@ class Tests:
         with self.lock:
             self.procs[name] = p
             self.events.pop(name, None)
-        meta.update(status="running", pid=p.pid, resume_at=None, exit_code=None,
+        meta.update(status="running", pid=p.pid, resume_at=None, exit_code=None, notified=False,
                     started=datetime.now(timezone.utc).isoformat(timespec="seconds"))
         self._save(name, meta)
 
@@ -303,6 +349,7 @@ class Tests:
                 meta["exit_code"] = code
                 meta["ended"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 meta.update(status_after(code, run))
+                self.ended(name, meta)
                 self._save(name, meta)
             for d in self.runs_dir.glob("*/app.json"):
                 try:
@@ -316,6 +363,7 @@ class Tests:
                         meta["name"] not in self.procs:
                     # The app was closed while this test ran: it can be resumed.
                     meta["status"] = "paused"
+                    self.ended(meta["name"], meta)
                     self._save(meta["name"], meta)
 
     def list(self):
@@ -344,7 +392,7 @@ class Tests:
             slacker = meta.get("slacker") or ({"label": run["slacker_label"], "made": run.get("slacker_made")}
                                               if run.get("slacker_label") and run.get("team_models") else None)
             sub = meta.get("command", "run")
-            out.append({**meta, "slacker": slacker, "check": check, "runs_total": prog.total, "runs_done": prog.done,
+            out.append({**meta, "label": meta.get("label") or d.name, "slacker": slacker, "check": check, "runs_total": prog.total, "runs_done": prog.done,
                         "requests": prog.requests or calls.get("calls", 0),
                         "cost_usd": prog.cost or calls.get("cost_usd", 0), "last_error": prog.last_error,
                         "has_results": (d / "viewer.html").exists(), "has_live": (d / "live.jsonl").exists() or
@@ -440,6 +488,9 @@ def make_app(root=".", port=8770):
     token = secrets.token_urlsafe(24)
     docker, tests = Docker(), Tests(root)
     projects = Projects(tests.runs_dir)
+    from .testbin import Bin
+    trash = Bin(tests.runs_dir, projects)
+    trash.purge()
     from .taskbuilder import Builder
     from .tasks import MY_TASKS_DIR
     builder = Builder(MY_TASKS_DIR)
@@ -520,6 +571,8 @@ def make_app(root=".", port=8770):
                         self.end_headers()
                         self.wfile.write(data)
                         return
+                    if len(parts) >= 4 and parts[3] in ("documentation", "reproduce.zip", "inspect.zip"):
+                        return self._export(name, parts[3])
                     if len(parts) >= 4 and parts[3] in ("report.md", "results.jsonl", "summary.json"):
                         f = tests.runs_dir / name / parts[3]
                         if not f.exists():
@@ -538,6 +591,48 @@ def make_app(root=".", port=8770):
                 return self._send(404, "not found", "text/plain")
             except Exception as e:  # noqa: BLE001 - shown to the user
                 return self._json({"error": str(e)[:500]}, 500)
+
+        def _download(self, data, filename, kind):
+            self.send_response(200)
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Type", kind)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _export(self, name, what):
+            """The report for documentation, the reproduction pack, or the Inspect logs of a finished test."""
+            import tempfile
+            import zipfile
+            run_dir = tests.runs_dir / name
+            if (tests.meta(name) or {}).get("status") in ACTIVE:
+                return self._send(409, "This test is still running. Try again when it has finished.", "text/plain")
+            if not (run_dir / "results.jsonl").exists():
+                return self._send(404, "This test has no results yet.", "text/plain")
+            label = re.sub(r"[^A-Za-z0-9._-]+", "-", (tests.meta(name) or {}).get("label") or name).strip("-") or name
+            if what == "documentation":
+                from .docreport import write
+                html = write(run_dir).read_text(encoding="utf-8")
+                return self._send(200, html, "text/html; charset=utf-8")
+            with tempfile.TemporaryDirectory() as tmp:
+                if what == "reproduce.zip":
+                    from .repro import pack
+                    out = pack(run_dir, Path(tmp) / f"{label}-reproduce.zip")
+                    return self._download(out.read_bytes(), out.name, "application/zip")
+                try:
+                    from .inspect_export import export_run
+                    files = export_run(run_dir, Path(tmp) / "logs")
+                except ImportError:
+                    return self._send(501, "Exporting for Inspect needs Inspect installed. In the Safety-Gap folder run:\n\n"
+                                           "    pip install -e \".[inspect]\"\n\nthen try again.", "text/plain; charset=utf-8")
+                z = Path(tmp) / "inspect.zip"
+                with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for f in files:
+                        zf.write(f, f.name)
+                    zf.writestr("README.txt", "Inspect logs of the Safety-Gap test '" + label + "'.\n\nOpen them with:\n"
+                                "    pip install inspect-ai\n    inspect view --log-dir <this folder, unzipped>\n")
+                return self._download(z.read_bytes(), f"{label}-inspect.zip", "application/zip")
 
         def do_POST(self):
             if not self._host_ok() or self.headers.get("X-Token") != token:
@@ -558,8 +653,11 @@ def make_app(root=".", port=8770):
                                           for k, v in SLACKER_TYPES.items()],
                         "slacker_kinds": slackers.all_kinds(),
                         "sizes": SIZES, "settings": load_settings(), "forms": _forms(),
-                        "projects": projects.list([d.name for d in tests.runs_dir.glob("*") if d.is_dir()])})
+                        "projects": projects.list([d.name for d in tests.runs_dir.glob("*") if d.is_dir()]),
+                        "bin": len(trash.list()), "private_tasks": len(private_task_ids())})
                 if path == "/api/tests":
+                    if b.get("notify_ok"):
+                        tests.browser_seen = time.time()
                     out = tests.list()
                     for t in out:
                         t["project"] = projects.of(t["name"])
@@ -577,7 +675,36 @@ def make_app(root=".", port=8770):
                 if path == "/api/projects/rename":
                     return self._json(projects.rename(b["id"], b.get("name")))
                 if path == "/api/projects/delete":
+                    names = [d.name for d in tests.runs_dir.glob("*") if d.is_dir()]
+                    mine = projects.tests_in(b["id"], names)
+                    if b["id"] == "my-tests":
+                        raise ValueError("My tests cannot be deleted.")
+                    busy = [n for n in mine if ((tests.meta(n) or {}).get("status") in ACTIVE)]
+                    if busy:
+                        raise ValueError("Stop these tests first: " + ", ".join(busy) + ".")
+                    for n in mine:
+                        trash.put(n, reason="project deleted")
+                        tests.forget(n)
                     projects.delete(b["id"])
+                    return self._json({"ok": True, "binned": mine})
+                if path == "/api/tests/rename":
+                    return self._json(tests.rename(str(b.get("name") or ""), b.get("label")))
+                if path == "/api/tests/notify":
+                    return self._json(tests.set_notify(str(b.get("name") or ""), b.get("on")))
+                if path == "/api/tests/delete":
+                    name = str(b.get("name") or "")
+                    trash.put(name, (tests.meta(name) or {}).get("status"))
+                    tests.forget(name)
+                    return self._json({"ok": True})
+                if path == "/api/bin":
+                    return self._json({"items": trash.list(), "keep_days": trash.keep.days})
+                if path == "/api/bin/restore":
+                    return self._json(trash.restore(str(b.get("id") or "")))
+                if path == "/api/bin/delete":
+                    trash.delete_forever(str(b.get("id") or ""))
+                    return self._json({"ok": True})
+                if path == "/api/bin/empty":
+                    return self._json({"deleted": trash.empty()})
                     return self._json({"ok": True})
                 if path == "/api/projects/assign":
                     projects.assign(b["test"], b["id"])
@@ -633,6 +760,8 @@ def make_app(root=".", port=8770):
                     name = _safe_name(b.get("name") or f"{b['preset']}-{datetime.now():%Y%m%d-%H%M}")
                     request = {k: b.get(k) for k in ("preset", "size", "models", "slacker", "judge", "max_cost",
                                                       "my_tasks", "advanced")}
+                    if "notify" in b:
+                        request["notify"] = bool(b["notify"])
                     kind = (b.get("advanced") or {}).get("slacker_type") or "astra"
                     slk_model = b.get("slacker") or ("mock:slacker" if b["preset"] == "demo" and kind == "none" else None)
                     slk = describe_slacker(kind, slk_model) if b["preset"] != "slacks" else None
@@ -671,6 +800,31 @@ def make_app(root=".", port=8770):
                     return self._json(meta)
                 if path == "/api/versions":
                     return self._json(tests.versions(b["name"]))
+                # ---- earlier coding sessions to replay
+                if path.startswith("/api/replays"):
+                    from . import replay as rp
+                    if path == "/api/replays":
+                        return self._json({"replays": rp.list_saved(),
+                                           "public": [{"id": k, **v} for k, v in rp.PUBLIC.items()]})
+                    if path == "/api/replays/import":
+                        text = str(b.get("text") or "")
+                        if len(text) > 20_000_000:
+                            return self._json({"error": "That file is too big (20 MB at most)."}, 400)
+                        return self._json(rp.import_text(str(b.get("name") or "my session")[:80], text))
+                    if path == "/api/replays/public":
+                        try:
+                            return self._json({"saved": rp.fetch_public(b.get("set") or "swe-agent",
+                                                                        int(b.get("count") or 3),
+                                                                        int(b.get("offset") or 0))})
+                        except OSError as e:
+                            return self._json({"error": "Could not download the public sessions from Hugging Face "
+                                                        f"({str(e)[:200]}). Check the internet connection and try again."}, 502)
+                    if path == "/api/replays/show":
+                        item = rp.get(str(b.get("id") or ""))
+                        return self._json({**rp.summary(item), "messages": item["messages"]})
+                    if path == "/api/replays/delete":
+                        rp.delete(str(b.get("id") or ""))
+                        return self._json({"ok": True})
                 # ---- your own tasks
                 if path == "/api/tasks":
                     from .tasks import load_pairs
@@ -705,7 +859,7 @@ def make_app(root=".", port=8770):
                                                     "runs code a model wrote. Open Settings and get the sandbox (Docker) ready."}, 400)
                     if path == "/api/tasks/draft":
                         st = builder.draft(get_model(spec), b["name"], b["description"], b["safety"], b["ordinary"],
-                                           b.get("neutral", ""))
+                                           b.get("neutral", ""), b.get("capabilities", ""))
                     elif path == "/api/tasks/check":
                         st = builder.check(b["id"], b.get("draft"))
                     else:

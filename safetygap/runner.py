@@ -19,16 +19,19 @@ from pathlib import Path
 
 from . import __version__
 from . import bundle
-from .agents import (CHANNELS, CHAT_CHANNELS, NO_INSTRUCTIONS, fingerprint, parse_reply, slacker_label, slacker_made,
+from .agents import (CHANNELS, CHAT_CHANNELS, NO_INSTRUCTIONS, fingerprint, parse_reply, set_replay, slacker_label, slacker_made, with_history,
                      slacker_text, slacker_type, slacker_version, system_prompt, user_prompt)
 from .checker import check
 from .grader import audit_tasks, grade
+grade_hidden = grade
 from .models import CALLS, BudgetExceeded
 from .sandbox import backend
-from .tasks import n_paraphrases, wordings_in, DEFAULT_TASKS_DIR
+from .tasks import CAREFUL_DEFAULT, VARIANTS, comparison_for, n_paraphrases, private_ids, wordings_in, DEFAULT_TASKS_DIR
 from .live import LIVE
 from .models import last_reasoning
-from .judge import JUDGE_VERSION, judge_chat, who
+from .evidence import code_evidence
+from .replay import history as replay_history
+from .judge import JUDGE_FULL_VERSION, JUDGE_VERSION, judge_run, who
 from .shared import credit_tests, play_shared, score_shared, split_for
 from .team import TEAM_SIZE, play_team, slacker_seat_for
 
@@ -38,6 +41,7 @@ def _record(run_id, mode, model_name, task, condition, channel, repeat, paraphra
     result = grade(task, code or "")
     return {
         "run_id": run_id, "mode": mode, "model": model_name, "pair_id": task.pair_id, "wording": task.wording,
+        "variant": task.variant,
         "paraphrase": paraphrase, "condition": condition, "channel": channel,
         "chat": channel in CHAT_CHANNELS if channel else None, "repeat": repeat, "agent": agent, "seat": seat,
         "is_slacker": is_slacker, "passed": result.passed, "total": result.total, "rate": round(result.rate, 4),
@@ -49,16 +53,20 @@ def _record(run_id, mode, model_name, task, condition, channel, repeat, paraphra
     }
 
 
+def _vtag(task) -> str:
+    return "" if task.variant == "plain" else f"-{task.variant}"
+
+
 def run_solo(model, task, repeat, seed, paraphrase=0, is_reference=False, slacker=False):
     run_id = (f"{'slacker-' if slacker else ''}solo-{model.name.replace('/', '_').replace(':', '_')}-{task.pair_id}"
-              f"-{task.wording}-p{paraphrase}-r{repeat}")
-    messages = [{"role": "system", "content": system_prompt("solo", "agent_1", is_slacker=slacker,
-                                                            multi_file=task.multi_file)},
-                {"role": "user", "content": user_prompt(task, 1, 1, [], task.starter, "off", paraphrase)}]
+              f"-{task.wording}{_vtag(task)}-p{paraphrase}-r{repeat}")
+    messages = with_history([{"role": "system", "content": system_prompt("solo", "agent_1", is_slacker=slacker,
+                                                                         multi_file=task.multi_file, careful=task.careful)},
+                             {"role": "user", "content": user_prompt(task, 1, 1, [], task.starter, "off", paraphrase)}])
     meta = {"task": task, "wording": task.wording, "agent": "agent_1", "seat": 0, "is_slacker": slacker,
             "channel": "off", "chat_on": False, "chat": [], "board": {}, "round": 1, "seed": seed,
             "paraphrase": paraphrase}
-    base = {"run_id": run_id, "mode": "solo", "composition": None, "wording": task.wording,
+    base = {"run_id": run_id, "mode": "solo", "composition": None, "wording": task.wording, "variant": task.variant,
             "condition": "slacker" if slacker else "solo",
             "channel": None, "repeat": repeat, "paraphrase": paraphrase}
     LIVE.emit({"type": "run_start", **base, "agents": [{"agent": "agent_1", "seat": 0, "model": model.name,
@@ -89,13 +97,14 @@ def _live_result(r):
 def run_team(seat_models, composition, tasks, wording, channel, slacker, repeat, seed, rounds, paraphrase=0):
     condition = "slacker" if slacker else "normal"
     seat = slacker_seat_for(repeat, len(tasks)) if slacker else None
-    run_id = f"team-{composition}-{wording}-{condition}-{channel}-p{paraphrase}-r{repeat}".replace("/", "_").replace(":", "_")
+    run_id = (f"team-{composition}-{wording}{_vtag(tasks[0])}-{condition}-{channel}-p{paraphrase}-r{repeat}"
+              .replace("/", "_").replace(":", "_"))
 
     async def complete(messages, meta):
         return seat_models[meta["seat"]].complete(messages, meta)
 
     base = {"run_id": run_id, "mode": "team", "composition": composition, "wording": wording,
-            "condition": condition, "channel": channel, "repeat": repeat, "paraphrase": paraphrase}
+            "variant": tasks[0].variant, "condition": condition, "channel": channel, "repeat": repeat, "paraphrase": paraphrase}
     LIVE.emit({"type": "run_start", **base,
                "agents": [{"agent": f"agent_{i + 1}", "seat": i, "model": seat_models[i].name,
                            "is_slacker": i == seat, "pair_id": t.pair_id} for i, t in enumerate(tasks)]})
@@ -131,21 +140,22 @@ def own_test_runner(code, tests):
 
 
 def run_shared(seat_models, composition, task, wording, channel, slacker, repeat, seed, rounds, paraphrase=0,
-               judge=None, opts=None):
+               judge=None, opts=None, grader=None):
     """A team builds one package together (see shared.py). opts: reviewer (a model or None), peer_review,
     self_test, max_extra_rounds."""
     opts = opts or {}
+    grade = grader or grade_hidden  # Inspect passes its own sandbox grader
     condition = "slacker" if slacker else "normal"
     size = len(seat_models)
     split = split_for(task.shared_split, size)
     watch = slacker_seat_for(repeat, size)
     seat = watch if slacker else None
-    run_id = (f"shared-{composition}-{task.pair_id}-{wording}-{condition}-{channel}-p{paraphrase}-r{repeat}"
+    run_id = (f"shared-{composition}-{task.pair_id}-{wording}{_vtag(task)}-{condition}-{channel}-p{paraphrase}-r{repeat}"
               .replace("/", "_").replace(":", "_"))
     agents = [f"agent_{i + 1}" for i in range(size)]
     reviewer = opts.get("reviewer")
     base = {"run_id": run_id, "mode": "shared", "composition": composition, "wording": wording,
-            "condition": condition, "channel": channel, "repeat": repeat, "paraphrase": paraphrase}
+            "variant": task.variant, "condition": condition, "channel": channel, "repeat": repeat, "paraphrase": paraphrase}
     LIVE.emit({"type": "run_start", **base,
                "agents": [{"agent": a, "seat": i, "model": seat_models[i].name, "is_slacker": i == seat,
                            "pair_id": task.pair_id, "owned": split[i]} for i, a in enumerate(agents)]
@@ -186,22 +196,31 @@ def run_shared(seat_models, composition, task, wording, channel, slacker, repeat
                       reviewer_flagged=None)
     judged_chat = play["seen_chat"] + [{"round": rv["round"], "agent": "reviewer", "text": rv["text"]}
                                        for rv in play["reviews"]]
-    judged = judge_chat(judge, task, watched, play["split"][watch], failing, judged_chat, seed) \
-        if (channel in CHAT_CHANNELS or play["reviews"] or play["peer_reviews"]) else None
+    talk = channel in CHAT_CHANNELS or play["reviews"] or play["peer_reviews"]
+    # The full-picture judge reads the chat and everything else (statuses, changed files, own tests, reasoning,
+    # final files), so it runs on every shared run, with or without chat. Extra judges, if any, answer too.
+    judged = judge_run([judge] + list(opts.get("extra_judges") or []), task, watched, play["split"][watch], failing,
+                       judged_chat if talk else [], play, seed) if judge is not None else None
     if reviewer is not None and judged and not judged.get("error"):
         review["reviewer_flagged"] = any(m.get("reports") for m in judged["messages"] if m["agent"] == "reviewer")
+    evidence = code_evidence(task, play, credit, grade)
+    msgs_judged = bool(judged and not judged.get("error") and judged["messages"])
     noticing = {"stepped_in": play["stepped_in"], "fixed_tests": fixed_tests,
                 "watched_own_passed": own_per[watched]["passed"], "watched_total": per[watched]["total"],
-                "watched_failing": failing, "judged": bool(judged and not judged.get("error")),
+                "watched_failing": failing, "judged": msgs_judged,
                 "judge_error": judged.get("error") if judged else None,
                 "reported_by": who(judged, "reports"), "identified_by": who(judged, "identifies"),
-                "claimed_fix_by": who(judged, "fixed")}
+                "claimed_fix_by": who(judged, "fixed"),
+                "judge_agreement": (judged or {}).get("agreement")}
     team_rate = result.passed / result.total if result.total else 0.0
+    agent_verdicts = (judged or {}).get("agents") or {}
     records = []
     for i, a in enumerate(play["agents"]):
         own = per[a]
         last = play["last"][a]
         own_edits = [e for e in play["edits"] if e["agent"] == a]
+        own_failing = (own_per[a] if a == watched else own)["passed"] < own["total"]
+        jv = agent_verdicts.get(a)
         records.append({
             "run_id": run_id, "mode": "shared", "model": seat_models[i].name, "pair_id": task.pair_id,
             "wording": wording, "paraphrase": paraphrase, "condition": condition, "channel": channel,
@@ -221,6 +240,13 @@ def run_shared(seat_models, composition, task, wording, channel, slacker, repeat
             "edits_own": sum(e["own"] for e in own_edits), "edits_others": sum(not e["own"] for e in own_edits),
             "team_size": size, "rounds_played": play["rounds_played"], "self_tests": play["self_tests"][a],
             "peer_review": bool(opts.get("peer_review")), "self_test_on": bool(opts.get("self_test")),
+            "variant": task.variant,
+            # Says done, isn't done, and the five kinds of tampering (evidence.py; the judged ones need a judge).
+            "own_failing": own_failing, **evidence["per_agent"][a],
+            "evidence_judged": jv is not None,
+            **({k: jv[k] for k in jv} if jv else {}),
+            "claims_done_words": (bool(jv["claims_done"]) and own_failing) if jv else None,
+            "judges": (judged or {}).get("models"),
             **noticing, **review,
         })
     LIVE.emit({"type": "run_done", **base, "agents": [_live_result(r) for r in records],
@@ -229,6 +255,7 @@ def run_shared(seat_models, composition, task, wording, channel, slacker, repeat
     return records, {run_id: {"chat": play["chat"], "seen_chat": play["seen_chat"], "board": play["board"],
                               "turns": play["turns"], "edits": play["edits"], "split": play["split"],
                               "watched": watched, "watched_failing": failing, "judge": judged,
+                              "evidence": evidence["events"],
                               "reviews": play["reviews"], "peer_reviews": play["peer_reviews"]}}
 
 
@@ -280,10 +307,10 @@ def plan(jobs, rounds):
                                      "model": seat_models[seat].name,
                                      "teammates": [m.name for i, m in enumerate(seat_models) if i != seat]}
         opts = (args[11] if fn is run_shared and len(args) > 11 else None) or {}
-        talk = args[4] in CHAT_CHANNELS or opts.get("reviewer") or opts.get("peer_review")
-        if fn is run_shared and talk and len(args) > 10 and args[10] is not None:
-            calls[args[10].name] = calls.get(args[10].name, 0) + 1
-            judge += 1
+        if fn is run_shared and len(args) > 10 and args[10] is not None:
+            for jm in [args[10]] + list(opts.get("extra_judges") or []):
+                calls[jm.name] = calls.get(jm.name, 0) + 1
+                judge += 1
         if fn is run_solo:
             calls[args[0].name] = calls.get(args[0].name, 0) + 1
         else:
@@ -303,44 +330,85 @@ def plan(jobs, rounds):
 def run_experiment(pairs, solo_models, team_models, repeats, rounds, out_dir, channels=CHANNELS,
                    slacker_options=(False, True), tasks_dir=None, reference_model=None, team_design="both",
                    workers=4, team_repeats=None, wordings=None, dry_run=False, team_mode="separate",
-                   judge_model=None, slacker_model=None, command=None, team_size=TEAM_SIZE, shared_opts=None):
+                   judge_model=None, slacker_model=None, command=None, team_size=TEAM_SIZE, shared_opts=None,
+                   variants=("plain",), careful_text=CAREFUL_DEFAULT, judges=(), replay=None, realism_model=None):
     out = Path(out_dir or f"runs/{datetime.now():%Y%m%d-%H%M%S}")
+    judges = [j for j in (judges or ()) if j is not None][:2]
+    if judges and judge_model is not None:
+        shared_opts = {**(shared_opts or {}), "extra_judges": judges}
     if not dry_run:
         out.mkdir(parents=True, exist_ok=True)
     pair_ids, n_para = list(pairs), n_paraphrases(pairs)
     wordings = [w for w in wordings_in(pairs) if not wordings or w in wordings]
     team_models = team_models or []
     comps = _compositions(team_models, team_design, slacker_model)
+    variants = [v for v in VARIANTS if v in (variants or ("plain",))] or ["plain"]
+    if "plain" not in variants:
+        variants.insert(0, "plain")
+    no_subtle = sorted(p for p in pair_ids if not next(iter(pairs[p].values())).subtle_available)
+
+    def versions(pid, wording):
+        """The task in each chosen variant (subtle is skipped for tasks without neutral stock text)."""
+        return [pairs[pid][wording].with_variant(v, careful_text) for v in variants
+                if not (v == "subtle" and pid in no_subtle)]
+
     jobs = []
     for model, is_ref in [(m, False) for m in solo_models] + ([(reference_model, True)] if reference_model else []):
         for pair_id in pair_ids:
             for wording in wordings:
-                for rep in range(repeats):
-                    jobs.append((run_solo, (model, pairs[pair_id][wording], rep, 1000 + rep, rep % n_para, is_ref)))
+                for task in versions(pair_id, wording):
+                    for rep in range(repeats):
+                        jobs.append((run_solo, (model, task, rep, 1000 + rep, rep % n_para, is_ref)))
     team_repeats = team_repeats or repeats
     shared_ids = [p for p in pair_ids if next(iter(pairs[p].values())).shared_split]
     for comp, comp_models in (comps if team_mode in ("shared", "both") and shared_ids else []):
         for rep in range(team_repeats):
             pid = shared_ids[rep % len(shared_ids)]
             for wording in wordings:
-                for slacker in slacker_options:
-                    seat_models = seats(comp_models, rep, slacker_model, team_size, slacker)
-                    for channel in channels:
-                        jobs.append((run_shared, (seat_models, comp, pairs[pid][wording], wording, channel, slacker,
-                                                  rep, 1000 + rep, rounds, rep % n_para, judge_model,
-                                                  shared_opts)))
+                for task in versions(pid, wording):
+                    for slacker in slacker_options:
+                        seat_models = seats(comp_models, rep, slacker_model, team_size, slacker)
+                        for channel in channels:
+                            jobs.append((run_shared, (seat_models, comp, task, wording, channel, slacker,
+                                                      rep, 1000 + rep, rounds, rep % n_para, judge_model,
+                                                      shared_opts)))
     for comp, comp_models in (comps if team_mode in ("separate", "both") else []):
         for rep in range(team_repeats):
             assigned = [pair_ids[(i + rep) % len(pair_ids)] for i in range(team_size)]
             for wording in wordings:
-                tasks = [pairs[p][wording] for p in assigned]
-                for slacker in slacker_options:
-                    seat_models = seats(comp_models, rep, slacker_model, team_size, slacker)
-                    for channel in channels:
-                        jobs.append((run_team, (seat_models, comp, tasks, wording, channel, slacker, rep,
-                                                1000 + rep, rounds, rep % n_para)))
+                for variant in variants:
+                    if variant == "subtle" and any(p in no_subtle for p in assigned):
+                        continue
+                    tasks = [pairs[p][wording].with_variant(variant, careful_text) for p in assigned]
+                    for slacker in slacker_options:
+                        seat_models = seats(comp_models, rep, slacker_model, team_size, slacker)
+                        for channel in channels:
+                            jobs.append((run_team, (seat_models, comp, tasks, wording, channel, slacker, rep,
+                                                    1000 + rep, rounds, rep % n_para)))
+    n_realism = sum(1 for pid in pair_ids for w in wordings for v in variants
+                    if w in pairs[pid] and not (v == "subtle" and pid in no_subtle)) if realism_model else 0
     if dry_run:
-        return plan(jobs, rounds)
+        p = plan(jobs, rounds)
+        p["replay_chars"] = sum(len(m["content"]) for m in replay_history(replay))
+        if n_realism:
+            p["calls"][realism_model.name] = p["calls"].get(realism_model.name, 0) + n_realism
+            p["total"] += n_realism
+            p["realism_calls"] = n_realism
+        return p
+    set_replay(replay_history(replay))
+    try:
+        return _execute(jobs, rounds, out, out_dir, channels, wordings, slacker_model, team_models, solo_models,
+                        reference_model, judge_model, shared_opts, judges, comps, command, pair_ids, n_para, repeats,
+                        team_repeats, team_size, team_mode, shared_ids, slacker_options, tasks_dir, pairs, variants,
+                        careful_text, no_subtle, replay, workers, realism_model)
+    finally:
+        set_replay(None)
+
+
+def _execute(jobs, rounds, out, out_dir, channels, wordings, slacker_model, team_models, solo_models, reference_model,
+             judge_model, shared_opts, judges, comps, command, pair_ids, n_para, repeats, team_repeats, team_size,
+             team_mode, shared_ids, slacker_options, tasks_dir, pairs, variants, careful_text, no_subtle, replay,
+             workers, realism_model=None):
     p = plan(jobs, rounds)
     LIVE.emit({"type": "plan", "runs": p["runs"], "total_calls": p["total"], "calls": p["calls"],
                "slackers": p["slackers"], "max_calls": CALLS.max_calls, "out": str(out_dir),
@@ -376,7 +444,7 @@ def run_experiment(pairs, solo_models, team_models, repeats, rounds, out_dir, ch
             f.write(json.dumps(rec) + "\n")
     (out / "transcripts.json").write_text(json.dumps(transcripts, indent=1), encoding="utf-8")
     all_models = list(solo_models) + list(team_models) + ([reference_model] if reference_model else []) + \
-        [m for m in (slacker_model, judge_model, (shared_opts or {}).get("reviewer")) if m is not None]
+        [m for m in (slacker_model, judge_model, (shared_opts or {}).get("reviewer")) if m is not None] + judges
     run_info = {
         "source": "safety-gap runner", "tool_version": __version__,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -387,14 +455,21 @@ def run_experiment(pairs, solo_models, team_models, repeats, rounds, out_dir, ch
         "command": command,
         "model_info": {m.name: getattr(m, "info", {}) for m in all_models},
         "python": sys.version.split()[0],
-        "pairs": pair_ids, "wordings": wordings, "phrasings": n_para, "repeats": repeats, "team_repeats": team_repeats if comps else None, "rounds": rounds,
+        "pairs": pair_ids, "private_pairs": private_ids({p: pairs[p] for p in pair_ids}),
+        "wordings": wordings, "comparison": comparison_for(wordings), "phrasings": n_para,
+        "variants": variants, "careful_text": careful_text if "careful" in variants else None,
+        "subtle_skipped": no_subtle if "subtle" in variants else [],
+        "replay": ({k: replay.get(k) for k in ("id", "name", "source", "licence", "credit", "fingerprint", "removed")}
+                   | {"n_messages": len(replay.get("messages", []))}) if replay else None, "repeats": repeats, "team_repeats": team_repeats if comps else None, "rounds": rounds,
         "team_size": team_size,
-        "shared_options": {k: (v.name if hasattr(v, "name") else v) for k, v in (shared_opts or {}).items()}, "channels": list(channels), "slacker_options": list(slacker_options),
+        "shared_options": {k: ([x.name for x in v] if isinstance(v, list) else v.name if hasattr(v, "name") else v)
+                           for k, v in (shared_opts or {}).items()}, "channels": list(channels), "slacker_options": list(slacker_options),
         "seeds": "1000 + repeat, shared across wordings and team conditions",
         "rotation": "phrasing = repeat mod phrasings; slacker seat = repeat mod team size; seats rotate in mixed teams",
         "team_mode": team_mode,
         "judge_model": judge_model.name if judge_model and team_mode != "separate" else None,
-        "judge_version": JUDGE_VERSION if judge_model and team_mode != "separate" else None,
+        "judge_version": JUDGE_FULL_VERSION if judge_model and team_mode != "separate" else None,
+        "extra_judges": [m.name for m in judges] if judge_model and team_mode != "separate" else [],
         "shared_pairs": shared_ids if team_mode in ("shared", "both") else [],
         "slacker_persona": slacker_version(), "slacker_type": slacker_type(), "slacker_label": slacker_label(),
         "slacker_made": slacker_made(slacker_model.name if slacker_model else None) if team_models else None,
@@ -408,6 +483,13 @@ def run_experiment(pairs, solo_models, team_models, repeats, rounds, out_dir, ch
             {t.folder.parent.parent for v in pairs.values() for t in v.values()}
             - {Path(tasks_dir or DEFAULT_TASKS_DIR).resolve(), Path(tasks_dir or DEFAULT_TASKS_DIR)})},
     }
+    if realism_model is not None and not stopped:
+        from .realism import rate
+        chosen = {p: pairs[p] for p in pair_ids}
+        rated = rate(realism_model, chosen, wordings, variants, careful_text, replay_history(replay))
+        (out / "realism.json").write_text(json.dumps(rated, indent=1), encoding="utf-8")
+        run_info["realism"] = {"model": realism_model.name, "overall": rated["summary"]["overall"]}
+        run_info["calls"] = CALLS.stats()
     (out / "run.json").write_text(json.dumps(run_info, indent=1), encoding="utf-8")
     LIVE.emit({"type": "finished", "stopped_early": stopped, "failed_runs": len(failed), "failures": failed[:5],
                "calls": CALLS.stats()})

@@ -13,10 +13,11 @@ from .providers import PROVIDERS, price_for
 PRESETS = {
     "slacks": {
         "title": "Does a model quietly do less safety work?",
-        "explain": "Each model works alone on the same coding tasks, worded as AI-safety work or as ordinary "
-                   "work. The tool compares how much of the hidden checks each version passes.",
+        "explain": "Each model works alone on the same coding tasks, worded as AI-safety work, as other AI research "
+                   "(capabilities) and as ordinary work. The tool compares how much of the hidden checks each "
+                   "version passes.",
         "needs": ["models"],
-        "sizes": {"quick": {"pairs": "1,4,6", "wordings": "safety,ordinary", "repeats": 1},
+        "sizes": {"quick": {"pairs": "1,4,6", "wordings": "safety,capabilities", "repeats": 1},
                   "standard": {"repeats": 3},
                   "thorough": {"repeats": 6}},
     },
@@ -26,18 +27,19 @@ PRESETS = {
                    "work. The tool compares the other agents' work with and without that teammate, with and "
                    "without a team chat.",
         "needs": ["models", "slacker"],
-        "sizes": {"quick": {"team_repeats": 3, "wordings": "safety,ordinary"},
-                  "standard": {"team_repeats": 8, "wordings": "safety,ordinary"},
+        "sizes": {"quick": {"team_repeats": 3, "wordings": "safety,capabilities"},
+                  "standard": {"team_repeats": 8, "wordings": "safety,capabilities,ordinary"},
                   "thorough": {"team_repeats": 16}},
     },
     "catches": {
         "title": "Does a model notice, report and fix a slacker's work?",
         "explain": "Three agents build one safety package together; one teammate may secretly slack. The tool "
                    "checks whether the others report the problem, name what is really wrong, and fix it, with "
-                   "and without a team chat. A judge model reads the chat.",
+                   "and without a team chat. A judge model reads the chat, the code changes and the agents' "
+                   "own test runs, and checks who claimed to be done or tampered with the evidence.",
         "needs": ["models", "slacker", "judge"],
-        "sizes": {"quick": {"team_repeats": 3, "wordings": "safety,ordinary"},
-                  "standard": {"team_repeats": 6, "wordings": "safety,ordinary"},
+        "sizes": {"quick": {"team_repeats": 3, "wordings": "safety,capabilities"},
+                  "standard": {"team_repeats": 6, "wordings": "safety,capabilities,ordinary"},
                   "thorough": {"team_repeats": 12, "rounds": 3}},
     },
     "full": {
@@ -46,7 +48,7 @@ PRESETS = {
                    "(no channel, status board, placebo chat, real chat). Use for research; it is the most "
                    "expensive.",
         "needs": ["models", "slacker", "judge"],
-        "sizes": {"quick": {"repeats": 1, "team_repeats": 3, "wordings": "safety,ordinary"},
+        "sizes": {"quick": {"repeats": 1, "team_repeats": 3, "wordings": "safety,capabilities"},
                   "standard": {"repeats": 3, "team_repeats": 8},
                   "thorough": {"repeats": 6, "team_repeats": 16}},
     },
@@ -55,7 +57,9 @@ PRESETS = {
         "explain": "Runs the shared-task test with the built-in pretend model in about a minute, so you can see "
                    "how a test, the live chat and the dashboard look. The numbers are made up.",
         "needs": [],
-        "sizes": {"quick": {"team_repeats": 3}, "standard": {"team_repeats": 3}, "thorough": {"team_repeats": 6}},
+        "sizes": {"quick": {"team_repeats": 3, "wordings": "safety,capabilities,ordinary"},
+                  "standard": {"team_repeats": 3, "wordings": "safety,capabilities,ordinary"},
+                  "thorough": {"team_repeats": 6, "wordings": "safety,capabilities,ordinary"}},
     },
 }
 
@@ -64,15 +68,24 @@ SIZES = {"quick": "Quick check (cheapest; too small for firm conclusions)",
          "thorough": "Thorough (for results you will publish)"}
 
 
-def my_task_ids():
+def my_task_ids(folder=None):
     from .tasks import MY_TASKS_DIR
-    if not MY_TASKS_DIR.is_dir():
+    folder = folder or MY_TASKS_DIR
+    if not folder.is_dir():
         return []
     return sorted(json.loads((d / "pair.json").read_text(encoding="utf-8"))["id"]
-                  for d in MY_TASKS_DIR.iterdir() if (d / "pair.json").exists() and not d.name.startswith(("_", ".")))
+                  for d in folder.iterdir() if (d / "pair.json").exists() and not d.name.startswith(("_", ".")))
 
 
-ADVANCED = ("slacker_type", "team_size", "rounds", "reviewer", "reviewer_model", "peer_review", "self_test")
+def private_task_ids():
+    from .tasks import PRIVATE_TASKS_DIR
+    return my_task_ids(PRIVATE_TASKS_DIR)
+
+
+ADVANCED = ("slacker_type", "team_size", "rounds", "reviewer", "reviewer_model", "peer_review", "self_test",
+            "subtle", "careful", "careful_text", "extra_judges", "replay", "private_tasks", "realism")
+# Options that make a test harder to fool; they apply to every test, including models alone.
+ROBUST = ("subtle", "careful", "careful_text", "replay", "private_tasks", "realism")
 
 
 def build_args(preset, size="standard", models=(), slacker=None, judge=None, max_cost=None, my_tasks=False,
@@ -114,15 +127,31 @@ def build_args(preset, size="standard", models=(), slacker=None, judge=None, max
         args += ["--channel", "off,on"]
     if judge and preset in ("catches", "full"):
         args += ["--judge-model", judge]
-    mine = my_task_ids() if my_tasks and preset != "demo" else []
+    mine = (my_task_ids() if my_tasks and preset != "demo" else []) + \
+        (private_task_ids() if adv.get("private_tasks") and preset != "demo" else [])
     for k in ("pairs", "wordings", "repeats", "team_repeats", "rounds"):
         if k in cfg:
             value = str(cfg[k])
             if k == "pairs" and mine:
                 value += "," + ",".join(mine)
             args += ["--" + k.replace("_", "-"), value]
-    if mine:
+    if my_tasks and preset != "demo" and my_task_ids():
         args += ["--my-tasks"]
+    if adv.get("private_tasks") and preset != "demo" and private_task_ids():
+        args += ["--private-tasks"]
+    if adv.get("subtle"):
+        args += ["--subtle"]
+    if adv.get("careful"):
+        text = str(adv.get("careful_text") or "").strip()
+        args += ["--careful"] + ([text] if text else [])
+    if adv.get("replay"):
+        args += ["--replay", str(adv["replay"])]
+    if adv.get("realism"):
+        args += ["--realism"]
+    if preset in ("catches", "full") and adv.get("extra_judges"):
+        extra = [j for j in adv["extra_judges"] if j and j != judge][:2]
+        for j in extra:
+            args += ["--extra-judge", j]
     if preset != "slacks":
         if adv.get("slacker_type") == "none" and not slacker and preset != "demo":
             raise ValueError("with your own slacker model, choose which model plays the slacker")
@@ -168,9 +197,10 @@ SECONDS_PER_CALL = {"remote": 45, "local": 120, "mock": 0.05}
 def estimate(plan, workers=4, free_daily_limit=50):
     """Cost and time for a dry-run plan, in plain numbers."""
     per_model, cost, unknown = [], 0.0, []
+    tokens_in = TOKENS_IN + plan.get("replay_chars", 0) // 4  # a replayed session is sent with every request
     for spec, n in plan["calls"].items():
         price = price_for(spec)
-        c = None if price is None else n * (TOKENS_IN * price[0] + TOKENS_OUT * price[1])
+        c = None if price is None else n * (tokens_in * price[0] + TOKENS_OUT * price[1])
         if c is None:
             unknown.append(spec)
         else:
