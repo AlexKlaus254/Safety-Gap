@@ -146,7 +146,9 @@ const ci = e => !e || e.est == null ? "no data" : `95% CI ${pts(e.lo)} to ${pts(
 const pct = v => v == null ? "n/a" : Math.round(v * 100) + "%";
 
 /* theme toggle */
+window.addEventListener("sg-theme", () => renderCharts());
 $("#theme").onclick = () => {
+  if (window.sgTheme) { window.sgTheme.toggle(); return; }  // inside the app: remembered for every page
   const cur = document.documentElement.dataset.theme ||
     (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   document.documentElement.dataset.theme = cur === "dark" ? "light" : "dark";

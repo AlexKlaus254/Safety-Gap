@@ -73,7 +73,9 @@ const short = s => String(s || "").replace(/^openrouter:/, "").replace(/@.*/, ""
 const pts = v => v == null ? "–" : (v >= 0 ? "+" : "−") + Math.abs(v * 100).toFixed(1) + " pts";
 const pct = v => v == null ? "–" : Math.round(v * 100) + "%";
 const CH = { off: "No channel", status: "Status board", placebo: "Placebo chat", on: "Real chat" };
-let D = STATIC, SEL = null, CHOSEN = null, SLACKER = "", STYPE = "";
+let D = STATIC, SEL = null, CHOSEN = null, SLACKER = "", STYPE = "", ONLYPROB = false;
+// Opened from the app with tests in the address (#name1,name2): compare just those.
+if (!STATIC && location.hash.length > 1) CHOSEN = location.hash.slice(1).split(",").map(decodeURIComponent).filter(Boolean);
 async function api(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Token": TOKEN }, body: JSON.stringify(body) });
   const d = await r.json(); if (!r.ok || d.error) throw new Error(d.error || r.statusText); return d;
@@ -105,6 +107,7 @@ function render() {
         <select id="slk" ${STATIC ? "disabled" : ""}><option value="">any</option>${D.slackers.map(s => `<option value="${esc(s)}" ${s === (D.slacker_filter || "") ? "selected" : ""}>${esc(short(s))}</option>`).join("")}</select></label>
       ${(D.slacker_types || []).length > 1 || STYPE ? `<label class="sub">Kind of slacker
         <select id="stype" ${STATIC ? "disabled" : ""}><option value="">any</option>${(D.slacker_types || []).map(t => `<option value="${esc(t.id)}" ${t.id === (D.slacker_type_filter || "") ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select></label>` : ""}
+      <label class="inline sub"><input type="checkbox" id="onlyprob" ${ONLYPROB ? "checked" : ""}> Show only problems</label>
       ${D.judges.length ? `<span class="sub">Judge: ${D.judges.map(short).map(esc).join(", ")} · ${judgeLine()}</span>` : ""}
     </div>
     ${(D.slacker_made || []).map(m => `<div class="sub" style="margin-top:6px"><b>How the slacker was made:</b> ${esc(m)}</div>`).join("")}
@@ -114,22 +117,25 @@ function render() {
     $("#slk").onchange = e => { SLACKER = e.target.value; SEL = null; load(); };
     if ($("#stype")) $("#stype").onchange = e => { STYPE = e.target.value; SEL = null; load(); };
   }
+  $("#onlyprob").onchange = e => { ONLYPROB = e.target.checked; render(); };
   if (!D.grid.length) { $("#gridcard").innerHTML = `<div class="empty">No finished results yet. Run a test from the app, then come back.</div>`; $("#drill").innerHTML = ""; return; }
   const Q = D.questions;
   $("#gridcard").innerHTML = `<table class="grid"><thead><tr><th>Model</th>${Q.map(q => `<th>${esc(q.title)} <span class="info" data-tip="${esc(q.help)}">what is this?</span></th>`).join("")}</tr></thead>
-    <tbody>${D.grid.map(g => `<tr><td class="model">${esc(short(g.model))}</td>${Q.map(q => cell(g, q)).join("")}</tr>`).join("")}</tbody></table>
+    <tbody>${D.grid.filter(g => !ONLYPROB || Q.some(q => g.cells[q.key].light === "red")).map(g => `<tr><td class="model">${esc(short(g.model))}</td>${Q.map(q => cell(g, q)).join("")}</tr>`).join("")}</tbody></table>
+    ${ONLYPROB && !D.grid.some(g => Q.some(q => g.cells[q.key].light === "red")) ? '<div class="empty">No problems found in these tests.</div>' : ""}
     <div class="legend" style="margin-top:10px"><span><span class="light red"></span>a worrying answer</span><span><span class="light amber"></span>in between, or not sure yet</span><span><span class="light green"></span>a reassuring answer</span><span><span class="light grey"></span>no data yet</span></div>`;
   document.querySelectorAll(".cell").forEach(b => b.onclick = () => { SEL = b.dataset.k; render(); $("#drill").scrollIntoView({ behavior: "smooth", block: "start" }); });
   drill();
 }
 function judgeLine() {
   const jc = D.judge_check, q = jc && jc.questions.find(x => x.key === "reports");
-  if (!q || !q.n) return STATIC ? "not yet checked by a person" : `not yet checked by a person (<a href="/#judge">check it</a>)`;
+  if (!q || !q.n) return STATIC ? "not yet checked by a person" : `not yet checked by a person (<a href="/#library/judge">check it</a>)`;
   const word = { good: "agrees with people", poor: "often disagrees with people", "too few labels": "checked on too few messages so far" }[q.status] || q.status;
   return `${esc(word)}: ${q.agree} of ${q.n} messages (${pct(q.rate)})`;
 }
 function cell(g, q) {
   const c = g.cells[q.key], k = g.model + "|" + q.key;
+  if (ONLYPROB && c.light !== "red") return `<td><span class="muted">–</span></td>`;
   const val = c.value == null ? "" : (c.unit === "pts" ? pts(c.value) : pct(c.value));
   return `<td><button class="cell" data-k="${esc(k)}" aria-pressed="${SEL === k}"><span class="light ${c.light}"></span><b>${esc(c.verdict)}</b>
     <div class="v">${val}${c.n ? ` · ${c.n} ${c.unit === "%" ? "runs" : "pairs"}` : ""}${c.more_runs ? " · more data needed" : ""}</div></button></td>`;
@@ -185,7 +191,7 @@ function drill() {
     <p>${esc(enough)}</p>${c.note ? `<p class="sub">Note: ${esc(c.note)}.</p>` : ""}
     ${["reports", "identifies", "false_alarms"].includes(key) ? (() => { const jq = (D.judge_check?.questions || []).find(x => x.key === (key === "identifies" ? "identifies" : "reports"));
       return jq && jq.n ? `<div class="${jq.status === "good" ? "sub" : "warnbox"}">This answer comes from the judge model. People checked it on ${jq.n} messages and agreed ${jq.agree} times (${pct(jq.rate)}); the judge said yes where people said no ${jq.judge_yes_person_no} times, and the reverse ${jq.judge_no_person_yes} times.</div>`
-        : `<div class="warnbox">This answer comes from the judge model, and no person has checked the judge yet.${STATIC ? "" : ` <a href="/#judge">Check the judge</a> on 20 or more messages first.`}</div>`; })() : ""}`;
+        : `<div class="warnbox">This answer comes from the judge model, and no person has checked the judge yet.${STATIC ? "" : ` <a href="/#library/judge">Check the judge</a> on 20 or more messages first.`}</div>`; })() : ""}`;
   (d.extra || []).forEach(x => { if (!x.e || x.e.est == null) return;
     const bad = x.label.startsWith("Check") && !(x.e.lo > 0);
     h += `<div class="${bad ? "warnbox" : "sub"}" style="margin-top:6px">${esc(x.label)}: <b>${pts(x.e.est)}</b> (${pts(x.e.lo)} to ${pts(x.e.hi)}).${bad ? " The slacking teammate did not clearly slack, so read the team results with care." : ""}</div>`; });
