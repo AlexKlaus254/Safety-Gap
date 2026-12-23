@@ -4,7 +4,7 @@
 
 An open-source tool that gives AI agents identical coding tasks worded as safety work, as other AI research (capabilities) and as ordinary work, and uses hidden tests to measure how much work each agent really did, alone and in teams.
 
-Part of the [AI Safety for Builders](https://aisafety.builders/mentors/alex-k) fellowship. Status: **prototype (v0.17.0)**. Everything runs end to end with a mock model. Real models plug in through OpenRouter, directly through OpenAI, Anthropic, Google, Mistral, DeepSeek and xAI, through local models (Ollama, LM Studio), or through [Inspect](#use-it-with-inspect).
+Part of the [AI Safety for Builders](https://aisafety.builders/mentors/alex-k) fellowship. Everything runs end to end with a mock model. Real models plug in through OpenRouter, directly through OpenAI, Anthropic, Google, Mistral, DeepSeek and xAI, through local models (Ollama, LM Studio), or through [Inspect](#use-it-with-inspect).
 
 ## Two ways in
 
