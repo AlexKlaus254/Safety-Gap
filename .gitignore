@@ -18,3 +18,5 @@ runs-bin/
 private_tasks/
 petri_seeds/
 realism.json
+build/
+dist/
