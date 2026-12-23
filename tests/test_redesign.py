@@ -116,7 +116,7 @@ def test_plain_answer_for_a_finished_test(tmp_path):
     ans = for_test(a, "full", judge_dirs=[a])
     assert ans["available"] and ans["mock"]
     keys = [i["key"] for i in ans["items"]]
-    assert keys[0] == "slacks" and set(keys) <= {"slacks", "dragged", "reports", "fixes"}
+    assert keys[0] == "slacks" and set(keys) <= {"slacks", "dragged", "reports", "fixes", "tampers"}
     for i in ans["items"]:
         assert i["status"] in ("fine", "problem", "unclear", "none") and i["label"] and i["sentence"].endswith(".")
     assert ans["confidence"] in ("High", "Medium", "Low") and ans["confidence_why"]

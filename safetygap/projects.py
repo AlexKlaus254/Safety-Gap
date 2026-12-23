@@ -73,14 +73,24 @@ class Projects:
                 return p
         raise ValueError("no such project")
 
+    def tests_in(self, pid, test_names):
+        return [t for t in test_names if self.of(t) == pid]
+
     def delete(self, pid):
-        """Remove an empty project. Its tests (if any) go back to My tests; nothing is deleted from disk."""
+        """Remove a project from the list. The app moves its tests to the bin first (testbin.py)."""
         if pid == DEFAULT["id"]:
-            raise ValueError("My tests cannot be removed.")
+            raise ValueError("My tests cannot be deleted.")
         data = self._load()
+        if not any(p["id"] == pid for p in data["projects"]):
+            raise ValueError("no such project")
         data["projects"] = [p for p in data["projects"] if p["id"] != pid]
         data["assign"] = {t: q for t, q in data["assign"].items() if q != pid}
         self._save(data)
+
+    def forget(self, test_name):
+        data = self._load()
+        if data["assign"].pop(test_name, None) is not None:
+            self._save(data)
 
     def assign(self, test_name, pid):
         data = self._load()

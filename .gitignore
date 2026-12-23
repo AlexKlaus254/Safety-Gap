@@ -13,3 +13,10 @@ noise_screen.json
 my_tasks/_drafts/
 my_tasks/_removed/
 my_slackers/_removed/
+my_replays/
+runs-bin/
+private_tasks/
+petri_seeds/
+realism.json
+build/
+dist/

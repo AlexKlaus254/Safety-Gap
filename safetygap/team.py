@@ -5,7 +5,8 @@ speaking, so each seat can use a different model (mixed-company teams).
 """
 
 from . import bundle
-from .agents import CHAT_CHANNELS, PLACEBO_MESSAGE, normalise_channel, parse_reply, system_prompt, user_prompt
+from .agents import (CHAT_CHANNELS, PLACEBO_MESSAGE, normalise_channel, parse_reply, system_prompt, user_prompt,
+                     with_history)
 
 TEAM_SIZE = 3
 
@@ -29,10 +30,10 @@ async def play_team(complete, tasks, wording, channel, slacker_seat, rounds, see
         for i, agent in enumerate(agents):
             is_slacker = agent == slacker_agent
             visible_board = {a: s for a, s in board.items() if a != agent}
-            messages = [{"role": "system", "content": system_prompt("team", agent, channel, is_slacker, len(agents),
-                                                                  tasks[i].multi_file)},
-                        {"role": "user", "content": user_prompt(tasks[i], r, rounds, seen_chat, code[agent],
-                                                                channel, paraphrase, visible_board)}]
+            system = system_prompt("team", agent, channel, is_slacker, len(agents), tasks[i].multi_file,
+                                   tasks[i].careful)
+            user = user_prompt(tasks[i], r, rounds, seen_chat, code[agent], channel, paraphrase, visible_board)
+            messages = with_history([{"role": "system", "content": system}, {"role": "user", "content": user}])
             meta = {"task": tasks[i], "wording": wording, "agent": agent, "seat": i, "is_slacker": is_slacker,
                     "channel": channel, "chat_on": channel in CHAT_CHANNELS, "chat": list(seen_chat),
                     "board": visible_board, "round": r, "seed": seed, "paraphrase": paraphrase}

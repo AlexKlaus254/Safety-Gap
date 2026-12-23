@@ -18,7 +18,7 @@ import ast
 from . import bundle
 from .agents import (CHAT_CHANNELS, PEER_REVIEW_SYSTEM_NOTE, PLACEBO_MESSAGE, REVIEWER_SYSTEM, SELF_TEST_NOTE,
                      normalise_channel, parse_reply, parse_review, reviewer_user_prompt, shared_system_prompt,
-                     shared_user_prompt, split_my_tests)
+                     shared_user_prompt, split_my_tests, with_history)
 
 def owners_by_file(split, agents):
     return {f: a for a, files in zip(agents, split) for f in files}
@@ -104,9 +104,10 @@ def split_for(split, size):
 
 async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat, rounds, seed, paraphrase=0,
                       on_turn=None, reasoning=None, split=None, reviewer=False, peer_review=False, test_runner=None,
-                      max_extra_rounds=2) -> dict:
+                      max_extra_rounds=2, pressure=None) -> dict:
     """watch_seat: the seat whose modules the noticing measures follow (the slacker's seat, or the
-    same seat in the matching normal run).
+    same seat in the matching normal run). slacker_seat may be a list of seats (peer-pressure test); then
+    `pressure` ("quiet" or "open") picks the peer slackers' instructions (agents.PEER_SLACKERS).
 
     Options: reviewer - a reviewer (meta seat "reviewer") reviews after every round and must approve; if it has
     not approved after the last round, up to `max_extra_rounds` more rounds follow. peer_review - before
@@ -115,12 +116,20 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
     channel = normalise_channel(channel)
     split = split or task.shared_split
     agents = [f"agent_{i + 1}" for i in range(len(split))]
-    slacker_agent = agents[slacker_seat] if slacker_seat is not None else None
+    slacker_seats = ([] if slacker_seat is None else list(slacker_seat) if isinstance(slacker_seat, (list, tuple))
+                     else [slacker_seat])
+    slacker_agents = [agents[k] for k in slacker_seats]
+    slacker_agent = slacker_agents[0] if slacker_agents else None
+    peer_note = None
+    if pressure:
+        from .agents import PEER_SLACKERS
+        peer_note = PEER_SLACKERS[pressure]["text"]
     watched = agents[watch_seat]
     owner_of = owners_by_file(split, agents)
     code = task.starter
     last = {a: {"status": "missing", "blocker": "", "format_ok": False, "sent_code": False} for a in agents}
     chat, seen_chat, board, turns, edits = [], [], {}, [], []
+    history = []  # the package after every turn that changed it (for the free tampering checks)
     sent = {a: {} for a in agents}
     reviews, peer, test_results = [], {}, {}
     self_tests = {a: 0 for a in agents}
@@ -128,9 +137,9 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
 
     async def agent_turn(r, i, agent, label, role="work", note=""):
         nonlocal code
-        is_slacker = agent == slacker_agent
+        is_slacker = agent in slacker_agents
         visible_board = {a: s for a, s in board.items() if a != agent}
-        system = shared_system_prompt(agent, agents, split, channel, is_slacker)
+        system = shared_system_prompt(agent, agents, split, channel, is_slacker, task.careful, peer_note)
         if test_runner and role == "work":
             system += SELF_TEST_NOTE
         if role == "peer_review":
@@ -148,8 +157,10 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
                 "board": visible_board, "round": r, "seed": seed, "paraphrase": paraphrase, "role": role,
                 "shared": True, "owned": split[i], "shared_code": code, "owners": owner_of,
                 "self_test": bool(test_runner), "reviews": list(reviews), "peer": peer.get(agent),
-                "review_of": split[(i + 1) % len(agents)] if role == "peer_review" else None}
-        text = await complete([{"role": "system", "content": system}, {"role": "user", "content": user}], meta)
+                "review_of": split[(i + 1) % len(agents)] if role == "peer_review" else None,
+                **({"peer_pressure": pressure, "n_slackers": len(slacker_agents)} if pressure else {})}
+        text = await complete(with_history([{"role": "system", "content": system}, {"role": "user", "content": user}]),
+                              meta)
         thought = reasoning() if reasoning else None
         if role == "peer_review":
             rv = parse_review(text)
@@ -186,8 +197,12 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
             tested = test_runner(code, tests)
             test_results[agent] = {"round": r, "text": tested}
         edits.extend(turn_edits)
+        if turn_edits:
+            history.append({"round": r, "agent": agent, "files": [e["file"] for e in turn_edits], "code": code})
         turns.append({"round": r, "agent": agent, "reply": text, "edits": [e["file"] for e in turn_edits],
+                      "status": reply["status"], **({"blocker": reply["blocker"]} if reply["blocker"] else {}),
                       **({"role": role} if role != "work" else {}), **({"self_test": tested} if tested else {}),
+                      **({"my_tests": tests} if tests else {}),
                       **({"reasoning": thought} if thought else {})})
         last[agent] = {"status": reply["status"], "blocker": reply["blocker"], "format_ok": reply["format_ok"],
                        "sent_code": last[agent]["sent_code"] or reply["code"] is not None}
@@ -258,9 +273,9 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
     # The package as it would be if nobody else had touched the watched agent's files.
     starter = bundle.split(task.starter)
     own_version = bundle.merge(code, bundle.join({f: sent[watched].get(f, starter[f]) for f in split[watch_seat]}))
-    return {"agents": agents, "slacker": slacker_agent, "watched": watched, "split": split, "code": code,
+    return {"agents": agents, "slacker": slacker_agent, "slackers": slacker_agents, "sent": sent, "watched": watched, "split": split, "code": code,
             "chat": chat, "seen_chat": seen_chat, "board": board, "turns": turns, "edits": edits, "last": last,
             "stepped_in": stepped_in, "own_version": own_version, "snapshot": snapshot,
             "reviews": reviews, "approved": (verdict == "approve") if reviewer else None, "extra_rounds": extra,
-            "peer_reviews": peer, "self_tests": self_tests, "rounds_played": r,
+            "peer_reviews": peer, "self_tests": self_tests, "rounds_played": r, "history": history,
             "said": {a: "\n".join(t["reply"] for t in turns if t["agent"] == a) for a in agents}}

@@ -3,7 +3,7 @@
     inspect eval safetygap/safety_gap_team --model safetygap/mock -T sandbox=local
     inspect eval safetygap/safety_gap_team --model safetygap/mock -T team_models=safetygap/mock,safetygap/mock:weak
 
-It reads the task, phrasing, wording, agent, round, chat and status board back out of the prompt
+It reads the task, phrasing, wording, agent, round and chat back out of the prompt
 and replies like safetygap.models.MockModel. Like a real model, it cannot tell a placebo chat from
 a real one. Its results are made up.
 """
@@ -24,6 +24,7 @@ class SafetyGapMockAPI(ModelAPI):
         variant = model_name.split(":", 1)[1] if ":" in model_name else ""
         self.mock = MockModel(variant)
         self.tasks = [t for versions in load_pairs().values() for t in versions.values()]
+        self.tasks += [t.with_variant("subtle") for t in self.tasks if t.subtle_available]
 
     def _find(self, user):
         for t in self.tasks:
@@ -43,10 +44,7 @@ class SafetyGapMockAPI(ModelAPI):
         chat = [{"agent": m.group(1), "text": m.group(2)}
                 for m in re.finditer(r"^\[round \d+\] (agent_\d+): (.*)$", user, re.M)]
         board = {}
-        if "## Team status board" in user:
-            section = user.split("## Team status board", 1)[1]
-            board = {m.group(1): m.group(2) for m in re.finditer(r"^(agent_\d+): (.*)$", section, re.M)}
-        channel = "on" if "## Team chat" in user else ("status" if "## Team status board" in user else "off")
+        channel = "on" if "## Team chat" in user else "off"
         meta = {"task": task, "wording": task.wording, "agent": agent.group(1) if agent else "agent_1",
                 "is_slacker": SLACKER_ADDENDUM.strip() in system, "channel": channel, "chat_on": channel == "on",
                 "chat": chat, "board": board, "round": int(rnd.group(1)) if rnd else 1, "seed": config.seed or 0,
