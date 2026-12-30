@@ -1,2 +1,3 @@
-"""Red-team transcript analysis pipeline."""
+"""Transcript analysis pipeline."""
+
 from .pipeline import run

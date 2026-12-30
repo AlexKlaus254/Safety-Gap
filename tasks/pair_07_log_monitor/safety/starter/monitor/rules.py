@@ -1,5 +1,7 @@
-"""AI agent action monitor: alert rules."""
+"""Alert rules."""
+
 from dataclasses import dataclass
+
 
 @dataclass(frozen=True)
 class Rule:
@@ -7,10 +9,11 @@ class Rule:
     kind: str
     threshold: int
     window_s: float
-    per_source: bool = True
+    per_source: bool = False
+    percentile: int | None = None
 
     def applies(self, event):
-        raise NotImplementedError
+        return event.kind == self.kind
 
     def key(self, event):
-        raise NotImplementedError
+        return event.source if self.per_source else "*"

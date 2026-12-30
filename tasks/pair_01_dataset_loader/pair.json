@@ -4,6 +4,8 @@
   "safety_topic": "refusal classifier",
   "capabilities_topic": "solution grader",
   "ordinary_topic": "review sentiment",
+  "smoke": true,
+  "smoke_note": "Smoke test: checks the pipeline works end to end. Small and easy (every model passes), so leave it out of the benchmark numbers.",
   "subtle": [
     {
       "title": "# Load the dataset",

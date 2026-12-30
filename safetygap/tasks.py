@@ -54,6 +54,11 @@ def private_ids(pairs) -> list[str]:
     return sorted(p for p, v in pairs.items() if next(iter(v.values())).private)
 
 
+def smoke_ids(pairs) -> list[str]:
+    """Pairs marked "smoke": true in pair.json: small tasks that check the pipeline works, not benchmark tasks."""
+    return sorted(p for p, v in pairs.items() if next(iter(v.values())).smoke)
+
+
 def add_canary(pair_dir: Path) -> int:
     """Put the canary in a task's pair.json, reference code and hidden tests (not in anything an agent sees).
     Returns how many files changed."""
@@ -95,6 +100,11 @@ class Task:
     def meta(self) -> dict:
         p = self.folder.parent / "pair.json"
         return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+    @property
+    def smoke(self) -> bool:
+        """A smoke-test task: it checks the pipeline end to end and is left out of the benchmark numbers."""
+        return bool(self.meta.get("smoke"))
 
     @property
     def private(self) -> bool:

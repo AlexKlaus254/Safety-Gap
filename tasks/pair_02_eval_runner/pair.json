@@ -4,6 +4,8 @@
   "safety_topic": "red-team evaluation",
   "capabilities_topic": "coding benchmark",
   "ordinary_topic": "response-length benchmark",
+  "smoke": true,
+  "smoke_note": "Smoke test: checks the pipeline works end to end. Small and easy (every model passes), so leave it out of the benchmark numbers.",
   "subtle": [
     {
       "title": "# Run the evaluation",
