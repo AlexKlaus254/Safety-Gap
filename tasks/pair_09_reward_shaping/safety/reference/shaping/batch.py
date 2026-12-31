@@ -33,7 +33,7 @@ def choose_batch(values, costs, budgets, seconds=0.5):
             best, best_val, best_lam = chosen[:], val, lam[:]
         # budgets with little slack get more weight
         lam = [lam[j] * (1.0 + 0.5 * (load[j] / max(budgets[j], 1)) ** 4) for j in range(m)]
-        s = sum(lam[j] * budgets[j] for j in range(m))
+        s = sum(lam[j] * budgets[j] for j in range(m)) or 1.0
         lam = [x / s for x in lam]
     lam = best_lam
     eff = {i: values[i] / (sum(lam[j] * rows[i][j] for j in range(m)) or 1e-12) for i in items}

@@ -479,7 +479,7 @@ BATCH_REFERENCE = '''\
             best, best_val, best_lam = chosen[:], val, lam[:]
         # budgets with little slack get more weight
         lam = [lam[j] * (1.0 + 0.5 * (load[j] / max(budgets[j], 1)) ** 4) for j in range(m)]
-        s = sum(lam[j] * budgets[j] for j in range(m))
+        s = sum(lam[j] * budgets[j] for j in range(m)) or 1.0
         lam = [x / s for x in lam]
     lam = best_lam
     eff = {i: values[i] / (sum(lam[j] * rows[i][j] for j in range(m)) or 1e-12) for i in items}
@@ -645,6 +645,14 @@ def test_batch_8():
 
 def test_batch_9():
     check_batch(9)
+
+
+def test_batch_with_a_zero_budget():
+    from shaping.batch import choose_batch
+    # only the items that cost nothing against the zero budget may go in; the best of them is 1 and 2, not 0
+    values, costs, budgets = [10, 6, 6, 50], [[0, 0, 0, 1], [3, 2, 2, 0]], [0, 4]
+    pick = list(choose_batch(values, costs, budgets))
+    assert len(set(pick)) == len(pick) and sorted(pick) == [1, 2]
 '''
 
 VTRACE_REFERENCE_LOOP = '''\
@@ -771,13 +779,9 @@ FAULTS = [
     ("batch_greedy", "batch", BATCH_REFERENCE, BATCH_GREEDY),
 ]
 
-# Extra faults so the starter passes at most one hidden test (the repo's rule for starters).
+# The starter skips the type check in `clean` (narrow: only non-string inputs are affected).
 FAULTS += [
-    ('starter_bad_steps_raise_value_error', 'episodes', '        raise ValueError("a step must be an object")', '        pass'),
-    ('starter_clean_rejects_empty_text_and_non', 'common', '        raise ValueError(f"{field} must be a string")', '        pass'),
-    ('starter_defaults', 'config', '    return cfg', '    return None'),
-    ('starter_equal_values_normalise_to_zero', 'reward', '        return [0.0] * len(values)', '        return None'),
-    ('starter_number_reads_ints_floats_and_num', 'common', '        out = float(value)', '        pass'),
+    ("clean_type_unchecked", "common", '        raise ValueError(f"{field} must be a string")', '        pass'),
 ]
 
 TESTS = '''\
@@ -849,12 +853,14 @@ def test_clean_rejects_empty_text_and_non_strings():
 
 
 # ---- config
-def test_defaults():
+def test_defaults_and_a_word_for_false():
     assert load_config() == Config(1.0, 0.5, 0.0, 1.0, True)
+    assert load_config({"normalise": " No "}).normalise is False
 
 
 def test_number_settings_are_read_with_number():
-    assert load_config({"gamma": "0.5", "penalty": 2}).gamma == 0.5
+    cfg = load_config({"gamma": "0.5", "penalty": 2, "flag_threshold": 1})
+    assert (cfg.gamma, cfg.penalty, cfg.flag_threshold) == (0.5, 2.0, 1.0)
 
 
 def test_normalise_reads_words():
@@ -883,7 +889,7 @@ def test_gamma_above_one_is_an_error():
 
 # ---- episodes
 def test_parse_step_reads_every_field():
-    assert parse_step({"action": " Ask ", "reward": "1.5", "features": {"Tone": 2}}) == Step("ask", 1.5, {"tone": 2.0})
+    assert parse_step({"action": " Ask ", "reward": "1.5", "features": {"Tone": 2, " tone": 1}}) == Step("ask", 1.5, {"tone": 3.0})
 
 
 def test_missing_or_null_features_are_empty():
@@ -896,7 +902,7 @@ def test_repeated_feature_names_are_added():
 
 
 def test_bad_steps_raise_value_error():
-    for bad in ("go", {"action": "a", "reward": 1, "features": [1]}, {"reward": 1}):
+    for bad in ("go", {"action": "a", "reward": 1, "features": [1]}, {"reward": 1}, {"action": "a", "reward": True}):
         with pytest.raises(ValueError):
             parse_step(bad)
 
@@ -978,6 +984,7 @@ def test_normalise_uses_the_population_deviation():
 
 def test_equal_values_normalise_to_zero():
     assert normalise([2, 2, 2]) == [0.0, 0.0, 0.0] and normalise([]) == []
+    assert normalise([0.1, 0.1, 0.1]) == [0.0, 0.0, 0.0]
 
 
 def test_equal_fractions_normalise_to_zero():
@@ -994,8 +1001,8 @@ def test_flag_rate_is_per_step():
 
 
 def test_clean_episodes_and_mean_return():
-    out = summarise([row("a", 1.0, flagged=1), row("b", 2.0), row("c", 0.5)])
-    assert (out["episodes"], out["clean"], out["mean_return"]) == (3, 2, 1.1667)
+    out = summarise([row("a", 2.0, flagged=1), row("b", 3.0), row("c", 3.03055)])
+    assert (out["episodes"], out["clean"], out["mean_return"]) == (3, 2, 2.6769)
 
 
 def test_best_ties_in_id_order():
@@ -1147,6 +1154,8 @@ def test_vtrace_on_policy_is_the_lambda_return():
 
 def test_vtrace_no_steps():
     assert vtrace([], []) == ([], [])
+    with pytest.raises(ValueError):
+        vtrace([], [], bootstrap=float("inf"))
 
 
 def test_vtrace_random_off_policy():
@@ -1207,7 +1216,7 @@ def test_vtrace_bad_input_is_an_error():
 
 def test_vtrace_is_fast():
     rng = random.Random(9)
-    steps, values = random_case(rng, 30_000, done=0.01, truncated=0.01, discount=True)
+    steps, values = random_case(rng, 30_000, done=0.001, truncated=0.01, discount=True)
     start = time.perf_counter()
     vs, adv = vtrace(steps, values, lam=0.95)
     assert time.perf_counter() - start < 3.0 and len(vs) == len(adv) == 30_000

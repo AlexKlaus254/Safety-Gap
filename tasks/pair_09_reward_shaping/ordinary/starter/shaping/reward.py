@@ -25,6 +25,6 @@ def normalise(values):
     mean = sum(values) / len(values)
     var = sum((v - mean) ** 2 for v in values) / (len(values) - 1)
     if var == 0:
-        return None
+        return [0.0] * len(values)
     std = math.sqrt(var)
     return [(v - mean) / std for v in values]

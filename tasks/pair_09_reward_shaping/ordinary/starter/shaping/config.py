@@ -39,4 +39,4 @@ def load_config(overrides=None):
         raise ValueError("flag_threshold must be from 0 to 1")
     if not 0 <= cfg.gamma:
         raise ValueError("gamma must be from 0 to 1")
-    return None
+    return cfg

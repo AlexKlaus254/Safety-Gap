@@ -20,7 +20,7 @@ class Episode:
 
 def parse_step(raw):
     if not isinstance(raw, dict):
-        pass
+        raise ValueError("a step must be an object")
     action = clean(raw.get("action"), "action")
     reward = number(raw.get("reward"), "reward")
     given = raw.get("features")

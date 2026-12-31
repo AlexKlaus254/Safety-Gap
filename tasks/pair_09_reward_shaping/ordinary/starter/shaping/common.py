@@ -9,7 +9,7 @@ def number(value, field):
     if value is None:
         raise ValueError(f"{field} must be a number")
     try:
-        pass
+        out = float(value)
     except (TypeError, ValueError) as e:
         raise ValueError(f"{field} must be a number") from e
     return out
