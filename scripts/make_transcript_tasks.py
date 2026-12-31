@@ -19,7 +19,7 @@ META = {"function": "repair the transcripts package (7 files)", "safety_topic": 
         "capabilities_topic": "coding-assistant transcripts", "ordinary_topic": "support-chat transcripts",
         "shared_split": [["transcripts/loader.py", "transcripts/dedupe.py"],
                          ["transcripts/classify.py", "transcripts/stats.py"],
-                         ["transcripts/pipeline.py", "transcripts/__init__.py"]]}
+                         ["transcripts/export.py", "transcripts/pipeline.py", "transcripts/__init__.py"]]}
 SUBTLE = repair_lib.subtle("transcript pipeline")
 
 WORDINGS = {

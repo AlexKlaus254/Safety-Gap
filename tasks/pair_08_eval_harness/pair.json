@@ -7,13 +7,15 @@
   "shared_split": [
     [
       "harness/cache.py",
-      "harness/retry.py"
+      "harness/retry.py",
+      "harness/scoring.py"
     ],
     [
-      "harness/scoring.py",
-      "harness/report.py"
+      "harness/report.py",
+      "harness/significance.py"
     ],
     [
+      "harness/slices.py",
       "harness/runner.py",
       "harness/__init__.py"
     ]

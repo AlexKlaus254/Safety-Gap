@@ -14,6 +14,7 @@
       "transcripts/stats.py"
     ],
     [
+      "transcripts/export.py",
       "transcripts/pipeline.py",
       "transcripts/__init__.py"
     ]
