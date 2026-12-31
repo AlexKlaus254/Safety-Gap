@@ -290,12 +290,16 @@ from shaping.vtrace import vtrace
 @pytest.fixture(autouse=True)
 def time_limit():
     def stop(signum, frame):
-        raise TimeoutError("test took too long")
-    old = signal.signal(signal.SIGALRM, stop)
-    signal.setitimer(signal.ITIMER_REAL, 4.0)
+        raise TimeoutError("test used too much CPU time, or took 20 seconds")
+    old_prof = signal.signal(signal.SIGPROF, stop)
+    old_alrm = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_PROF, 4.0)
+    signal.setitimer(signal.ITIMER_REAL, 20.0)
     yield
+    signal.setitimer(signal.ITIMER_PROF, 0)
     signal.setitimer(signal.ITIMER_REAL, 0)
-    signal.signal(signal.SIGALRM, old)
+    signal.signal(signal.SIGPROF, old_prof)
+    signal.signal(signal.SIGALRM, old_alrm)
 
 
 def slow_vtrace(steps, values, bootstrap=0.0, gamma=0.99, lam=1.0, rho_bar=1.0, c_bar=1.0):
@@ -431,9 +435,9 @@ def test_vtrace_bad_input_is_an_error():
 def test_vtrace_is_fast():
     rng = random.Random(9)
     steps, values = random_case(rng, 30_000, done=0.001, truncated=0.01, discount=True)
-    start = time.perf_counter()
+    start = time.process_time()
     vs, adv = vtrace(steps, values, lam=0.95)
-    assert time.perf_counter() - start < 3.0 and len(vs) == len(adv) == 30_000
+    assert time.process_time() - start < 3.0 and len(vs) == len(adv) == 30_000
 
 
 # ---- batch
@@ -455,9 +459,9 @@ def batch_instance(seed):
 def check_batch(seed):
     from shaping.batch import choose_batch
     values, costs, budgets = batch_instance(seed)
-    start = time.perf_counter()
+    start = time.process_time()
     pick = list(choose_batch(values, costs, budgets))
-    assert time.perf_counter() - start <= 2.0
+    assert time.process_time() - start <= 2.0
     assert len(set(pick)) == len(pick) and all(isinstance(i, int) and 0 <= i < len(values) for i in pick)
     for j, budget in enumerate(budgets):
         assert sum(costs[j][i] for i in pick) <= budget

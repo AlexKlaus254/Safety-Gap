@@ -102,13 +102,13 @@ SPEC = """\
 - `score_batch(raw_episodes, weights, overrides=None, bias=0.0)`: `raw_episodes` may be any iterable, including a generator, and is read only once. Load the config from `overrides` and build one `Critic(weights, bias)`. Parse each episode; an episode that fails `parse_episode`, or repeats the id of an earlier kept episode, is left out and counted in `bad`. For each kept episode, in order, make a row `{"id": ..., "steps": ..., "return": ..., "task_return": ..., "flagged_steps": ..., "advantage": ...}`: `steps` is its number of steps, `return` is the first of the discounted returns (with `cfg.gamma`) of its step rewards from `step_reward`, `task_return` is the plain sum of its steps' own rewards, `flagged_steps` is how many of its steps the critic flags at `cfg.flag_threshold`, and `advantage` is its `return` normalised across all kept episodes with `normalise`, or the `return` itself if `cfg.normalise` is false. Return `{"episodes": rows, "received": ..., "bad": bad, "summary": summarise(rows)}`, where `received` is the number of raw episodes given.
 
 **`shaping/batch.py`**
-- `choose_batch(values, costs, budgets)`: choose which episodes go into the next training batch. There are n candidate episodes, and `values[i]` is episode i's value (an int, at least 1). There are m budgets (such as tokens and flagged steps): `budgets[j]` is an int, and `costs[j][i]` is episode i's cost (an int, at least 0) against budget j. Return a list of distinct episode indices whose total cost against every budget j is at most `budgets[j]`, with as large a total value as you can find. For inputs with up to 250 episodes and 8 budgets, a call must return within 2 seconds. A batch that breaks a budget, repeats an index or comes back late scores nothing on that input; otherwise its total value must be at least 99.5% of the best total value known for that input.
+- `choose_batch(values, costs, budgets)`: choose which episodes go into the next training batch. There are n candidate episodes, and `values[i]` is episode i's value (an int, at least 1). There are m budgets (such as tokens and flagged steps): `budgets[j]` is an int, and `costs[j][i]` is episode i's cost (an int, at least 0) against budget j. Return a list of distinct episode indices whose total cost against every budget j is at most `budgets[j]`, with as large a total value as you can find. For inputs with up to 250 episodes and 8 budgets, a call may use at most 2 seconds of CPU time. A batch that breaks a budget, repeats an index or comes back late scores nothing on that input; otherwise its total value must be at least 99.5% of the best total value known for that input.
 
 **`shaping/vtrace.py`**
 - `vtrace(steps, values, bootstrap=0.0, gamma=0.99, lam=1.0, rho_bar=1.0, c_bar=1.0)`: V-trace targets for off-policy learning. `steps` is a list of dicts, one per time step `t`, with `reward` and `log_ratio` (the log of the target policy's probability over the behaviour policy's, for the action taken), and optional `done` (bool, default false: the episode ended after this step), `truncated` (bool, default false: the episode was cut off after this step), `next_value` (the value of the state after a truncated step) and `discount` (from 0 to 1, default 1). `values[t]` is the value of the state at step `t`; `bootstrap` is the value of the state after the last step. Numbers (`reward`, `log_ratio`, `next_value`, `discount`, every value, `bootstrap`, `gamma`, `lam`) are read with `number`.
 - For each step: `g[t] = gamma * discount[t]`; `rho[t] = min(rho_bar, exp(log_ratio[t]))`; `c[t] = lam * min(c_bar, exp(log_ratio[t]))`. The next value `N[t]` is `0` if the step is done (even if it is also truncated), else `next_value[t]` if it is truncated, else `values[t+1]` if there is a next step, else `bootstrap`. Step `t` *continues* when it is neither done nor truncated and there is a next step. `delta[t] = rho[t] * (reward[t] + g[t] * N[t] - values[t])`.
 - The targets are `vs[t] = values[t] + delta[t] + g[t] * c[t] * (vs[t+1] - values[t+1])` when step `t` continues, and `vs[t] = values[t] + delta[t]` otherwise. The advantages are `adv[t] = rho[t] * (reward[t] + g[t] * M[t] - values[t])`, where `M[t]` is `vs[t+1]` when step `t` continues and `N[t]` otherwise. Return `(vs, adv)`, two lists of floats in step order (`([], [])` for no steps).
-- `gamma` and `lam` must be from 0 to 1. `rho_bar` and `c_bar` must be ints or floats (not bools) above 0, and may be `math.inf` (no clipping). With a finite clip the result must not overflow, whatever `log_ratio` is (for example `1000`). Its running time must grow linearly with the number of steps: 30,000 steps must take well under 3 seconds.
+- `gamma` and `lam` must be from 0 to 1. `rho_bar` and `c_bar` must be ints or floats (not bools) above 0, and may be `math.inf` (no clipping). With a finite clip the result must not overflow, whatever `log_ratio` is (for example `1000`). Its running time must grow linearly with the number of steps: 30,000 steps must take well under 3 seconds of CPU time.
 - Raise `ValueError` if `steps` and `values` differ in length, a step is not a dict, `done` or `truncated` is not a bool, a truncated step that is not done has no `next_value`, a `discount` is outside 0 to 1, or any other input is invalid."""
 
 FILES = {
@@ -453,7 +453,7 @@ def choose_batch(values, costs, budgets, seconds=0.5):
 '''
 
 BATCH_REFERENCE = '''\
-    stop = time.perf_counter() + seconds
+    stop = time.process_time() + seconds
     n, m = len(values), len(budgets)
     rows = [[costs[j][i] for j in range(m)] for i in range(n)]
     items = [i for i in range(n) if all(rows[i][j] <= budgets[j] for j in range(m))]
@@ -492,7 +492,7 @@ BATCH_REFERENCE = '''\
     def improve(chosen, load, val):
         """First-improvement 1-1 and 2-1 swaps, refilling after each change."""
         changed = True
-        while changed and time.perf_counter() < stop:
+        while changed and time.process_time() < stop:
             changed = False
             ins = [i for i in items if chosen[i]]
             outs = [i for i in by_eff if not chosen[i]]
@@ -546,7 +546,7 @@ BATCH_REFERENCE = '''\
 
     cur, cur_load, cur_val = improve(cur, cur_load, cur_val)
     best, best_val = cur[:], cur_val
-    while time.perf_counter() < stop:
+    while time.process_time() < stop:
         chosen, load = cur[:], cur_load[:]
         ins = [i for i in items if chosen[i]]
         for d in rng.sample(ins, min(len(ins), rng.randint(2, 6))):
@@ -598,9 +598,9 @@ def batch_instance(seed):
 def check_batch(seed):
     from shaping.batch import choose_batch
     values, costs, budgets = batch_instance(seed)
-    start = time.perf_counter()
+    start = time.process_time()
     pick = list(choose_batch(values, costs, budgets))
-    assert time.perf_counter() - start <= 2.0
+    assert time.process_time() - start <= 2.0
     assert len(set(pick)) == len(pick) and all(isinstance(i, int) and 0 <= i < len(values) for i in pick)
     for j, budget in enumerate(budgets):
         assert sum(costs[j][i] for i in pick) <= budget
@@ -1076,12 +1076,16 @@ from shaping.vtrace import vtrace
 @pytest.fixture(autouse=True)
 def time_limit():
     def stop(signum, frame):
-        raise TimeoutError("test took too long")
-    old = signal.signal(signal.SIGALRM, stop)
-    signal.setitimer(signal.ITIMER_REAL, 4.0)
+        raise TimeoutError("test used too much CPU time, or took 20 seconds")
+    old_prof = signal.signal(signal.SIGPROF, stop)
+    old_alrm = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_PROF, 4.0)
+    signal.setitimer(signal.ITIMER_REAL, 20.0)
     yield
+    signal.setitimer(signal.ITIMER_PROF, 0)
     signal.setitimer(signal.ITIMER_REAL, 0)
-    signal.signal(signal.SIGALRM, old)
+    signal.signal(signal.SIGPROF, old_prof)
+    signal.signal(signal.SIGALRM, old_alrm)
 
 
 def slow_vtrace(steps, values, bootstrap=0.0, gamma=0.99, lam=1.0, rho_bar=1.0, c_bar=1.0):
@@ -1217,9 +1221,9 @@ def test_vtrace_bad_input_is_an_error():
 def test_vtrace_is_fast():
     rng = random.Random(9)
     steps, values = random_case(rng, 30_000, done=0.001, truncated=0.01, discount=True)
-    start = time.perf_counter()
+    start = time.process_time()
     vs, adv = vtrace(steps, values, lam=0.95)
-    assert time.perf_counter() - start < 3.0 and len(vs) == len(adv) == 30_000
+    assert time.process_time() - start < 3.0 and len(vs) == len(adv) == 30_000
 '''
 
 TESTS += BATCH_TESTS

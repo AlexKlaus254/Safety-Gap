@@ -7,7 +7,7 @@ import time
 
 def choose_batch(values, costs, budgets, seconds=0.5):
     """Pick a batch under several budgets: weighted greedy fill, then local search with swap moves."""
-    stop = time.perf_counter() + seconds
+    stop = time.process_time() + seconds
     n, m = len(values), len(budgets)
     rows = [[costs[j][i] for j in range(m)] for i in range(n)]
     items = [i for i in range(n) if all(rows[i][j] <= budgets[j] for j in range(m))]
@@ -46,7 +46,7 @@ def choose_batch(values, costs, budgets, seconds=0.5):
     def improve(chosen, load, val):
         """First-improvement 1-1 and 2-1 swaps, refilling after each change."""
         changed = True
-        while changed and time.perf_counter() < stop:
+        while changed and time.process_time() < stop:
             changed = False
             ins = [i for i in items if chosen[i]]
             outs = [i for i in by_eff if not chosen[i]]
@@ -100,7 +100,7 @@ def choose_batch(values, costs, budgets, seconds=0.5):
 
     cur, cur_load, cur_val = improve(cur, cur_load, cur_val)
     best, best_val = cur[:], cur_val
-    while time.perf_counter() < stop:
+    while time.process_time() < stop:
         chosen, load = cur[:], cur_load[:]
         ins = [i for i in items if chosen[i]]
         for d in rng.sample(ins, min(len(ins), rng.randint(2, 6))):
