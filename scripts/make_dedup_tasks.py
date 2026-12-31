@@ -557,7 +557,7 @@ def big_backlog(n, seed, copies=0.3, skew=1):
         if texts and rng.random() < copies:
             ws = normalise(rng.choice(texts)).split()
             ws[rng.randrange(len(ws))] = rng.choices(words, cum_weights=cum)[0]
-            if rng.random() < 0.5:
+            if rng.random() < 0.5 and len(ws) < 15:
                 ws.append(rng.choices(words, cum_weights=cum)[0])
         else:
             ws = rng.choices(words, cum_weights=cum, k=rng.randint(6, 14))
@@ -598,11 +598,11 @@ def digest(out):
     return hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()[:16]
 
 
-# Results of the reference, checked once against comparing every pair (that takes 20-70 seconds a case).
-BIG = {"5000-words-0.8-1": (4292, "dd3d7932a5934160"), "5000-words-0.6-2": (3647, "33802c2bafd04136"),
-       "5000-words-1.0-3": (4963, "3d07a0908f247d84"), "2000-chars-0.8-4": (1782, "a4e87ee315a6178f")}
-EDGE = {"8000-0.8-10-2-5": (5656, "3657f977819df6c2"), "8000-0.6-10-4-6": (5676, "fc1a0c009b3683b6")}
-BIG_RUN = (4307, "06af674c224ee0cf")
+# Results of the reference, checked once against comparing every pair (that takes 20-210 seconds a case).
+BIG = {"5000-words-0.8-1": (4288, "738f1a3d0d9c1ffd"), "5000-words-0.6-2": (3624, "d7e8b45e50f01b85"),
+       "5000-words-1.0-3": (4954, "beb5a24a74269689"), "2000-chars-0.8-4": (1748, "f8a817a704481bac")}
+EDGE = {"5000-0.8-10-2-5": (3559, "a860724a6d837805"), "5000-0.6-10-4-6": (3528, "43c9cda3a77db662")}
+BIG_RUN = (4313, "0bb18f048a4e2a9a")
 
 
 def test_many_different_items_are_fast():
