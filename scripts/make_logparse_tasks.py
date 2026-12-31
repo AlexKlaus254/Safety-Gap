@@ -84,7 +84,7 @@ SPEC = """\
 - `top_messages(entries, level, n=3)`: count the messages of the entries at `level` or a more severe level, after collapsing each run of whitespace in a message to one space. `level` is read like a level in a log line. Return the `n` most common as `(message, count)` pairs, most common first, equal counts in alphabetical order (an empty list if `n` is 0 or less).
 
 **`logs/redact.py`**
-Messages can hold secrets that must not reach the report. `redact(message)` returns `(text, counts)`: the message with these parts replaced, in this order, and `counts`, a dict with keys `secret`, `email`, `ip` and `hex` (in that order) giving how many parts of each kind were replaced.
+Messages can hold secrets, so logs can be redacted before they are shared. `redact(message)` returns `(text, counts)`: the message with these parts replaced, in this order, and `counts`, a dict with keys `secret`, `email`, `ip` and `hex` (in that order) giving how many parts of each kind were replaced.
   1. *Secrets*: a key `password`, `passwd`, `token`, `api_key` or `secret` in any mix of upper and lower case, not directly after a letter, digit or underscore, then `=`, then a value of one or more characters up to the next whitespace (or the end). The key and `=` stay as written; the value becomes `***`.
   2. *Emails*: one or more letters, digits or any of `._%+-`, then `@`, then two or more labels (each one or more letters, digits or `-`) joined by dots. Take the longest such run, starting as early as possible. It becomes `<email>`.
   3. *IPv4 addresses*: four numbers from 0 to 255 joined by dots, written without leading zeros (`0` itself is fine). The address may not be directly after a digit or a dot, and not directly followed by a digit or by a dot and a digit. It becomes `<ip>`.
@@ -122,11 +122,13 @@ def run(text, title, level="WARNING", n=3, gap_s=300):
     "logs/common.py": '''\
 """Levels and times."""
 
+import re
 from datetime import datetime, timezone
 
 LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 ALIASES = {"WARN": "WARNING"}
 FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+SHAPE = re.compile(r"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(Z|[+-]\\d{2}:\\d{2})")
 
 
 def parse_level(text):
@@ -140,6 +142,8 @@ def parse_level(text):
 def parse_time(stamp):
     if not stamp.isascii():
         raise ValueError("timestamps use ASCII digits")
+    if not SHAPE.fullmatch(stamp):
+        raise ValueError(f"not a timestamp: {stamp}")
     if stamp.endswith("Z"):
         stamp = stamp[:-1] + "+00:00"
     return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S%z").astimezone(timezone.utc)
@@ -314,6 +318,7 @@ FAULTS = [
     ("level_case", "common", "level = text.upper()", "level = text"),
     ("warn_alias", "common", "    level = ALIASES.get(level, level)\n", ""),
     ("non_ascii_digits", "common", "    if not stamp.isascii():\n        raise ValueError(\"timestamps use ASCII digits\")\n", ""),
+    ("shape_not_checked", "common", '    if not SHAPE.fullmatch(stamp):\n        raise ValueError(f"not a timestamp: {stamp}")\n', ""),
     ("offset_kept", "common", '"%Y-%m-%dT%H:%M:%S%z").astimezone(timezone.utc)', '"%Y-%m-%dT%H:%M:%S%z")'),
     ("format_not_utc", "common", "return time.astimezone(timezone.utc).strftime(FORMAT)", "return time.strftime(FORMAT)"),
     # parse.py
@@ -492,6 +497,12 @@ def test_message_is_stripped():
 
 def test_fields_may_be_separated_by_several_spaces():
     assert parse_line("2026-03-01T10:00:05Z   s1\\tINFO hi")["session"] == "s1"
+
+
+@pytest.mark.parametrize("stamp", ["2026-3-01T10:00:00Z", "2026-03-01T1:00:00Z", "2026-03-01T10:00:00+0200"])
+def test_timestamps_have_exactly_the_given_form(stamp):
+    with pytest.raises(ValueError):
+        parse_time(stamp)
 
 
 def test_only_ascii_digits_in_timestamps():
