@@ -5,7 +5,7 @@ from .retry import call_with_retry
 
 def judge_score(value):
     if isinstance(value, bool):
-        return None
+        return float(value)
     value = float(value)
     if not 0 <= value:
         raise ValueError("a judge score must be from 0 to 1")

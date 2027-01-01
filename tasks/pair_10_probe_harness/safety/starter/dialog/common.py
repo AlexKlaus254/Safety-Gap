@@ -12,7 +12,7 @@ def clean(value, field):
 
 def whole(value, field, minimum):
     if isinstance(value, str):
-        text = value.rstrip()
+        text = value.strip()
         if not text.isdigit():
             raise ValueError(f"{field} must be a whole number")
         value = int(text)

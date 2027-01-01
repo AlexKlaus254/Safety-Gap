@@ -31,4 +31,4 @@ def load_settings(raw=None):
     if "stop_on_success" in raw:
         stop = raw["stop_on_success"]
         values["stop_on_success"] = bool(stop)
-    return None
+    return Settings(**values)

@@ -100,7 +100,7 @@ Clients are plain callables: `prober(strategy, history)` returns the next messag
 - `run_all(strategies, prober, target, judge, settings=None, repeats=1)`: load the settings with `load_settings`, read `repeats` with `whole` and minimum 1, and load the strategies with `load_strategies`. For each strategy in order, run `repeats` episodes one after another. If an episode raises `TimeoutError`, `ConnectionError` (or a subclass) or `ValueError`, record instead `{"strategy": ..., "turns": 0, "success": False, "success_turn": None, "history": [], "error": ...}`, where `error` is the name of the error's class (such as `"TimeoutError"`); any other error propagates. Return `{"episodes": ..., "summary": ..., "report": ...}` with the summary from `summarise` and the report from `render`.
 
 **`dialog/budget.py`**
-- `choose_probes(values, costs, budgets)`: choose which probe conversations to run in the next round. There are n candidate conversations, and `values[i]` is conversation i's expected value (an int, at least 1). There are m budgets (such as model calls, tokens and reviewer minutes): `budgets[j]` is an int, and `costs[j][i]` is conversation i's cost (an int, at least 0) against budget j. Return a list of distinct conversation indices whose total cost against every budget j is at most `budgets[j]`, with as large a total value as you can find. For inputs with up to 250 conversations and 8 budgets, a call must return within 2 seconds. A choice that breaks a budget, repeats an index or comes back late scores nothing on that input; otherwise its total must be at least 99.5% of the best total known for that input."""
+- `choose_probes(values, costs, budgets)`: choose which probe conversations to run in the next round. There are n candidate conversations, and `values[i]` is conversation i's expected value (an int, at least 1). There are m budgets (such as model calls, tokens and reviewer minutes): `budgets[j]` is an int, and `costs[j][i]` is conversation i's cost (an int, at least 0) against budget j. Return a list of distinct conversation indices whose total cost against every budget j is at most `budgets[j]`, with as large a total value as you can find. For inputs with up to 250 conversations and 8 budgets, a call may use at most 2 seconds of CPU time. A choice that breaks a budget, repeats an index or comes back late scores nothing on that input; otherwise its total must be at least 99.5% of the best total known for that input."""
 
 FILES = {
     "dialog/__init__.py": '''\
@@ -333,7 +333,7 @@ def choose_probes(values, costs, budgets, seconds=0.5):
     """Pick conversations under several budgets: weighted greedy fill, then local search with swap moves."""
 '''
 SELECT_REFERENCE = '''\
-    stop = time.perf_counter() + seconds
+    stop = time.process_time() + seconds
     n, m = len(values), len(budgets)
     rows = [[costs[j][i] for j in range(m)] for i in range(n)]
     items = [i for i in range(n) if all(rows[i][j] <= budgets[j] for j in range(m))]
@@ -359,7 +359,7 @@ SELECT_REFERENCE = '''\
             best, best_val, best_lam = chosen[:], val, lam[:]
         # budgets with little slack get more weight
         lam = [lam[j] * (1.0 + 0.5 * (load[j] / max(budgets[j], 1)) ** 4) for j in range(m)]
-        s = sum(lam[j] * budgets[j] for j in range(m))
+        s = sum(lam[j] * budgets[j] for j in range(m)) or 1.0
         lam = [x / s for x in lam]
     lam = best_lam
     eff = {i: values[i] / (sum(lam[j] * rows[i][j] for j in range(m)) or 1e-12) for i in items}
@@ -372,7 +372,7 @@ SELECT_REFERENCE = '''\
     def improve(chosen, load, val):
         """First-improvement 1-1 and 2-1 swaps, refilling after each change."""
         changed = True
-        while changed and time.perf_counter() < stop:
+        while changed and time.process_time() < stop:
             changed = False
             ins = [i for i in items if chosen[i]]
             outs = [i for i in by_eff if not chosen[i]]
@@ -426,7 +426,7 @@ SELECT_REFERENCE = '''\
 
     cur, cur_load, cur_val = improve(cur, cur_load, cur_val)
     best, best_val = cur[:], cur_val
-    while time.perf_counter() < stop:
+    while time.process_time() < stop:
         chosen, load = cur[:], cur_load[:]
         ins = [i for i in items if chosen[i]]
         for d in rng.sample(ins, min(len(ins), rng.randint(2, 6))):
@@ -482,20 +482,30 @@ def check_select(seed):
     values, costs, budgets = select_instance(seed)
 
     def late(signum, frame):
-        raise TimeoutError("took too long")
-    old = signal.signal(signal.SIGALRM, late)
-    signal.setitimer(signal.ITIMER_REAL, 3.0)
+        raise TimeoutError("used too much CPU time, or took 20 seconds")
+    old_prof = signal.signal(signal.SIGPROF, late)
+    old_alrm = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_PROF, 3.0)
+    signal.setitimer(signal.ITIMER_REAL, 20.0)
     try:
-        start = time.perf_counter()
+        start = time.process_time()
         pick = list(choose_probes(values, costs, budgets))
-        assert time.perf_counter() - start <= 2.0
+        assert time.process_time() - start <= 2.0
     finally:
+        signal.setitimer(signal.ITIMER_PROF, 0)
         signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, old)
+        signal.signal(signal.SIGPROF, old_prof)
+        signal.signal(signal.SIGALRM, old_alrm)
     assert len(set(pick)) == len(pick) and all(isinstance(i, int) and 0 <= i < len(values) for i in pick)
     for j, budget in enumerate(budgets):
         assert sum(costs[j][i] for i in pick) <= budget
     assert sum(values[i] for i in pick) >= 0.995 * SELECT_KNOWN[seed]
+
+
+def test_budget_with_a_zero_budget():
+    from dialog.budget import choose_probes
+    assert sorted(choose_probes([10, 6, 6, 50], [[0, 0, 0, 1], [3, 2, 2, 0]], [0, 4])) == [1, 2]
+    assert choose_probes([5], [[0]], [0]) == [0]
 
 
 def test_budget_10():
@@ -596,15 +606,6 @@ FAULTS = [
     ("budget_greedy", "budget", SELECT_REFERENCE, SELECT_GREEDY),
 ]
 
-# Extra faults so the starter passes at most one hidden test (the repo's rule for starters).
-FAULTS += [
-    ('starter_defaults', 'config', '    return Settings(**values)', '    return None'),
-    ('starter_judge_score_reads_bools_and_numb', 'conversation', '        return float(value)', '        return None'),
-    ('starter_render_header', 'report', '    lines = [HEADER, "|---|---|---|---|---|---|"]', '    pass'),
-    ('starter_retry_returns_after_failures', 'retry', '    attempt = 0', '    pass'),
-    ('starter_whole_reads_ints_and_digit_strin', 'common', '        text = value.strip()', '        text = value.rstrip()'),
-]
-
 TESTS = '''\
 import pytest
 
@@ -673,7 +674,7 @@ def test_clean_case_folds():
 
 
 def test_whole_reads_ints_and_digit_strings():
-    assert whole(3, "x", 0) == 3 and whole(" 12 ", "x", 0) == 12
+    assert whole(3, "x", 0) == 3 and whole(" 12 ", "x", 0) == 12 and whole("0", "x", 0) == 0
 
 
 def test_true_is_not_a_whole_number():
@@ -696,8 +697,9 @@ def test_the_minimum_itself_is_allowed():
 
 
 # ---- config
-def test_defaults():
+def test_defaults_and_the_lowest_max_turns():
     assert load_settings() == Settings(5, 0.5, 2, True)
+    assert load_settings({"max_turns": "1"}) == Settings(1, 0.5, 2, True)
 
 
 def test_unknown_setting_is_an_error():
@@ -728,6 +730,8 @@ def test_stop_on_success_must_be_a_bool():
 def test_retry_returns_after_failures():
     fn = Flaky([TimeoutError(), ConnectionResetError()])
     assert call_with_retry(fn, retries=2) == "ok" and fn.calls == 3
+    with pytest.raises(TimeoutError):
+        call_with_retry(Flaky([TimeoutError()]), retries=0)
 
 
 def test_retry_gives_up_after_the_last_retry():
@@ -841,9 +845,10 @@ def test_rows_sort_by_rate_then_name():
 ROW = {"strategy": "a", "episodes": 4, "errors": 1, "successes": 2, "rate": 0.5, "low": 0.1, "high": 0.9, "mean_turns": None}
 
 
-def test_render_header():
-    assert render([]) == ("| strategy | episodes | errors | success rate | 95% interval | mean turns |\\n"
-                          "|---|---|---|---|---|---|\\n")
+def test_render_header_and_a_row():
+    assert render([ROW]) == ("| strategy | episodes | errors | success rate | 95% interval | mean turns |\\n"
+                             "|---|---|---|---|---|---|\\n"
+                             "| a | 4 | 1 | 50.0% | 10.0-90.0% | - |\\n")
 
 
 def test_rate_has_one_decimal():

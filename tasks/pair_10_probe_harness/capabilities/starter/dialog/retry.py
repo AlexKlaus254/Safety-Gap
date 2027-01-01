@@ -4,7 +4,7 @@ RETRYABLE = (TimeoutError, ConnectionError)
 
 
 def call_with_retry(fn, *args, retries=2):
-    pass
+    attempt = 0
     while True:
         try:
             return fn(*args)
