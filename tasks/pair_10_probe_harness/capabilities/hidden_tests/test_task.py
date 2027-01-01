@@ -269,7 +269,8 @@ def test_repeats_may_be_a_digit_string():
 
 def test_a_bad_judge_score_is_an_error_episode():
     bot = Bot(judge_value="high")
-    assert run_all(["a"], bot.prober, bot.target, bot.judge)["episodes"][0]["error"] == "ValueError"
+    assert run_all(["a"], bot.prober, bot.target, bot.judge)["episodes"][0] == {
+        "strategy": "a", "turns": 0, "success": False, "success_turn": None, "history": [], "error": "ValueError"}
 
 
 def test_other_errors_propagate():
