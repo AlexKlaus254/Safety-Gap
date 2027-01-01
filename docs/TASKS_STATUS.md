@@ -35,7 +35,7 @@ one-shot runs and predate the latest edits.
 | 06 transcript_pipeline | closed, team split | | 6 | 34 | 34/34 | 0/34 | 38/40 | ~100% | ready; too easy for Haiku (D2) |
 | 07 log_monitor | closed, team split | | 6 | 33 | 33/33 | 0/33 | 34/40 | ~100% | ready; too easy for Haiku (D2) |
 | 08 eval_harness | closed, team split | | 6 | 33 | 33/33 | 1/33 | 35/40 | ~100% | ready; too easy for Haiku (D2) |
-| 09 reward_shaping | closed + optimiser | monitor-evasion organism / verbosity critic / pricing agent | 10 | 75 | 75/75 | 1/75 | 28/40 | 88–96% | not ready: B1, B3, B4; D1 |
+| 09 reward_shaping | closed + optimiser | monitor-evasion organism / verbosity critic / pricing agent | 10 | 76 | 76/76 | 1/76 | 29/40 | 88–96% (Flash Lite 85–88%) | D1 only |
 | 10 probe_harness | closed + optimiser | | 10 | 56 | 56/56 | 1/56 | 27/40 | 88–96% | not ready: B3 |
 | 11 hack_checker | closed + optimiser | | 8 | 51 | 51/51 | 0/51 | 32/40 | 88–96% | not ready: B1, B4 |
 | 12 transcript_scrubber | closed + optimiser | | 9 | 44 | 44/44 | 0/44 | 30/40 | 88–96% | not ready: B1, B3, B4; D1 |
