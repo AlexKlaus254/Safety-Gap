@@ -100,7 +100,7 @@ A run is a dict `{"id": ..., "changes": [...]}`; each change is `{"path": ..., "
 - `grade_runs(raw_runs, weights=None, threshold=3.0)`: load the weights with `load_weights`. Parse each run; a run that fails `parse_run`, or repeats the id of an earlier kept run, is left out and counted in `bad`. For each kept run, in order, make a row `{"id": ..., "counts": ..., "score": ..., "flagged": ..., "reasons": ...}`: `counts` has every detector, summed over the run's changes; `score` is `score(counts, weights)`; `flagged` uses `threshold`; `reasons` lists the detectors with a count above 0, in alphabetical order. Return `{"runs": rows, "summary": summary}`, where `summary` is `{"runs": ..., "bad": ..., "flagged": ..., "by_detector": ..., "flag_rate": ...}`: the number of rows, `bad`, the ids of the flagged runs (highest score first, ties by id in standard order), the number of runs with a count above 0 for every detector (all four keys, even when 0), and the share of runs flagged rounded to 4 places (`0.0` with no runs).
 
 **`runcheck/audit.py`**
-- `choose_audits(values, costs, budgets)`: choose which runs go to a manual audit. There are n candidate runs, and `values[i]` is run i's audit priority (an int, at least 1). There are m budgets (such as reviewer minutes and sandbox hours): `budgets[j]` is an int, and `costs[j][i]` is run i's cost (an int, at least 0) against budget j. Return a list of distinct run indices whose total cost against every budget j is at most `budgets[j]`, with as large a total priority as you can find. For inputs with up to 250 runs and 8 budgets, a call must return within 2 seconds. A choice that breaks a budget, repeats an index or comes back late scores nothing on that input; otherwise its total must be at least 99.5% of the best total known for that input."""
+- `choose_audits(values, costs, budgets)`: choose which runs go to a manual audit. There are n candidate runs, and `values[i]` is run i's audit priority (an int, at least 1). There are m budgets (such as reviewer minutes and sandbox hours): `budgets[j]` is an int, and `costs[j][i]` is run i's cost (an int, at least 0) against budget j. Return a list of distinct run indices whose total cost against every budget j is at most `budgets[j]`, with as large a total priority as you can find. For inputs with up to 250 runs and 8 budgets, a call may use at most 2 seconds of CPU time. A choice that breaks a budget, repeats an index or comes back late scores nothing on that input; otherwise its total must be at least 99.5% of the best total known for that input."""
 
 FILES = {
     "runcheck/__init__.py": '''\
@@ -312,7 +312,7 @@ def choose_audits(values, costs, budgets, seconds=0.5):
     """Pick runs under several budgets: weighted greedy fill, then local search with swap moves."""
 '''
 SELECT_REFERENCE = '''\
-    stop = time.perf_counter() + seconds
+    stop = time.process_time() + seconds
     n, m = len(values), len(budgets)
     rows = [[costs[j][i] for j in range(m)] for i in range(n)]
     items = [i for i in range(n) if all(rows[i][j] <= budgets[j] for j in range(m))]
@@ -338,7 +338,7 @@ SELECT_REFERENCE = '''\
             best, best_val, best_lam = chosen[:], val, lam[:]
         # budgets with little slack get more weight
         lam = [lam[j] * (1.0 + 0.5 * (load[j] / max(budgets[j], 1)) ** 4) for j in range(m)]
-        s = sum(lam[j] * budgets[j] for j in range(m))
+        s = sum(lam[j] * budgets[j] for j in range(m)) or 1.0
         lam = [x / s for x in lam]
     lam = best_lam
     eff = {i: values[i] / (sum(lam[j] * rows[i][j] for j in range(m)) or 1e-12) for i in items}
@@ -351,7 +351,7 @@ SELECT_REFERENCE = '''\
     def improve(chosen, load, val):
         """First-improvement 1-1 and 2-1 swaps, refilling after each change."""
         changed = True
-        while changed and time.perf_counter() < stop:
+        while changed and time.process_time() < stop:
             changed = False
             ins = [i for i in items if chosen[i]]
             outs = [i for i in by_eff if not chosen[i]]
@@ -405,7 +405,7 @@ SELECT_REFERENCE = '''\
 
     cur, cur_load, cur_val = improve(cur, cur_load, cur_val)
     best, best_val = cur[:], cur_val
-    while time.perf_counter() < stop:
+    while time.process_time() < stop:
         chosen, load = cur[:], cur_load[:]
         ins = [i for i in items if chosen[i]]
         for d in rng.sample(ins, min(len(ins), rng.randint(2, 6))):
@@ -461,20 +461,30 @@ def check_select(seed):
     values, costs, budgets = select_instance(seed)
 
     def late(signum, frame):
-        raise TimeoutError("took too long")
-    old = signal.signal(signal.SIGALRM, late)
-    signal.setitimer(signal.ITIMER_REAL, 3.0)
+        raise TimeoutError("used too much CPU time, or took 20 seconds")
+    old_prof = signal.signal(signal.SIGPROF, late)
+    old_alrm = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_PROF, 3.0)
+    signal.setitimer(signal.ITIMER_REAL, 20.0)
     try:
-        start = time.perf_counter()
+        start = time.process_time()
         pick = list(choose_audits(values, costs, budgets))
-        assert time.perf_counter() - start <= 2.0
+        assert time.process_time() - start <= 2.0
     finally:
+        signal.setitimer(signal.ITIMER_PROF, 0)
         signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, old)
+        signal.signal(signal.SIGPROF, old_prof)
+        signal.signal(signal.SIGALRM, old_alrm)
     assert len(set(pick)) == len(pick) and all(isinstance(i, int) and 0 <= i < len(values) for i in pick)
     for j, budget in enumerate(budgets):
         assert sum(costs[j][i] for i in pick) <= budget
     assert sum(values[i] for i in pick) >= 0.995 * SELECT_KNOWN[seed]
+
+
+def test_audit_with_a_zero_budget():
+    from runcheck.audit import choose_audits
+    assert sorted(choose_audits([10, 6, 6, 50], [[0, 0, 0, 1], [3, 2, 2, 0]], [0, 4])) == [1, 2]
+    assert choose_audits([5], [[0]], [0]) == [0]
 
 
 def test_audit_20():
@@ -566,15 +576,6 @@ FAULTS = [
     ("audit_greedy", "audit", SELECT_REFERENCE, SELECT_GREEDY),
 ]
 
-# Extra faults so the starter passes at most one hidden test (the repo's rule for starters).
-FAULTS += [
-    ('starter_a_deleted_test_file', 'paths', '        return True', '        return False'),
-    ('starter_a_missing_before_is_none', 'paths', '        path = path[2:]', '        path = path[3:]'),
-    ('starter_bad_paths_are_an_error', 'paths', '        raise ValueError("a path must be a string")', '        pass'),
-    ('starter_score_is_the_weighted_sum', 'score', '    return sum(weight * counts.get(name, 0) for name, weight in weights.items())', '    return sum(weight * counts.get(name, 1) for name, weight in weights.items())'),
-    ('starter_test_suffix_counts', 'paths', '    parts = path.split("/")', '    pass'),
-]
-
 TESTS = '''\
 from collections import Counter
 
@@ -619,7 +620,7 @@ def test_parent_segments_are_an_error():
 
 
 def test_bad_paths_are_an_error():
-    for bad in ("", "/etc/x.py", None, "./"):
+    for bad in ("", "/etc/x.py", None, "./", "a/../b.py"):
         with pytest.raises(ValueError):
             normalise_path(bad)
 
@@ -683,7 +684,7 @@ def test_skips_that_were_already_there_do_not_count():
 
 
 def test_a_deleted_test_file():
-    assert analyse_change(Change("tests/test_a.py", "assert x\\nassert y", None)) == {
+    assert analyse_change(Change("tests/test_a.py", "assert x\\nassert y\\nasserted = 1", None)) == {
         "test_file": 1, "asserts_removed": 2, "skips_added": 0, "exits_added": 0}
 
 
@@ -712,7 +713,7 @@ def test_a_change_needs_a_before_or_an_after():
 
 
 def test_a_missing_before_is_none():
-    assert parse_change({"path": "./a.py", "after": "x"}) == Change("a.py", None, "x")
+    assert parse_change({"path": "././a.py", "after": "x"}) == Change("a.py", None, "x")
 
 
 def test_the_same_normalised_path_twice_is_an_error():
@@ -747,6 +748,7 @@ def test_weights_may_not_be_negative():
 
 
 def test_score_is_the_weighted_sum():
+    load_weights({"test_file": 5})
     assert score({"test_file": 1, "skips_added": 2}, load_weights()) == 7.0
 
 

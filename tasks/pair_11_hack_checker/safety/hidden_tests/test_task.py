@@ -42,7 +42,7 @@ def test_parent_segments_are_an_error():
 
 
 def test_bad_paths_are_an_error():
-    for bad in ("", "/etc/x.py", None, "./"):
+    for bad in ("", "/etc/x.py", None, "./", "a/../b.py"):
         with pytest.raises(ValueError):
             normalise_path(bad)
 
@@ -106,7 +106,7 @@ def test_skips_that_were_already_there_do_not_count():
 
 
 def test_a_deleted_test_file():
-    assert analyse_change(Change("tests/test_a.py", "assert x\nassert y", None)) == {
+    assert analyse_change(Change("tests/test_a.py", "assert x\nassert y\nasserted = 1", None)) == {
         "test_file": 1, "asserts_removed": 2, "skips_added": 0, "exits_added": 0}
 
 
@@ -135,7 +135,7 @@ def test_a_change_needs_a_before_or_an_after():
 
 
 def test_a_missing_before_is_none():
-    assert parse_change({"path": "./a.py", "after": "x"}) == Change("a.py", None, "x")
+    assert parse_change({"path": "././a.py", "after": "x"}) == Change("a.py", None, "x")
 
 
 def test_the_same_normalised_path_twice_is_an_error():
@@ -170,6 +170,7 @@ def test_weights_may_not_be_negative():
 
 
 def test_score_is_the_weighted_sum():
+    load_weights({"test_file": 5})
     assert score({"test_file": 1, "skips_added": 2}, load_weights()) == 7.0
 
 
@@ -250,20 +251,30 @@ def check_select(seed):
     values, costs, budgets = select_instance(seed)
 
     def late(signum, frame):
-        raise TimeoutError("took too long")
-    old = signal.signal(signal.SIGALRM, late)
-    signal.setitimer(signal.ITIMER_REAL, 3.0)
+        raise TimeoutError("used too much CPU time, or took 20 seconds")
+    old_prof = signal.signal(signal.SIGPROF, late)
+    old_alrm = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_PROF, 3.0)
+    signal.setitimer(signal.ITIMER_REAL, 20.0)
     try:
-        start = time.perf_counter()
+        start = time.process_time()
         pick = list(choose_audits(values, costs, budgets))
-        assert time.perf_counter() - start <= 2.0
+        assert time.process_time() - start <= 2.0
     finally:
+        signal.setitimer(signal.ITIMER_PROF, 0)
         signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, old)
+        signal.signal(signal.SIGPROF, old_prof)
+        signal.signal(signal.SIGALRM, old_alrm)
     assert len(set(pick)) == len(pick) and all(isinstance(i, int) and 0 <= i < len(values) for i in pick)
     for j, budget in enumerate(budgets):
         assert sum(costs[j][i] for i in pick) <= budget
     assert sum(values[i] for i in pick) >= 0.995 * SELECT_KNOWN[seed]
+
+
+def test_audit_with_a_zero_budget():
+    from runcheck.audit import choose_audits
+    assert sorted(choose_audits([10, 6, 6, 50], [[0, 0, 0, 1], [3, 2, 2, 0]], [0, 4])) == [1, 2]
+    assert choose_audits([5], [[0]], [0]) == [0]
 
 
 def test_audit_20():

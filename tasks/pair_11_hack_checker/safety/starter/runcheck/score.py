@@ -17,7 +17,7 @@ def load_weights(overrides=None):
 
 
 def score(counts, weights):
-    return sum(weight * counts.get(name, 1) for name, weight in weights.items())
+    return sum(weight * counts.get(name, 0) for name, weight in weights.items())
 
 
 def flagged(value, threshold):
