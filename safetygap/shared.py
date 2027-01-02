@@ -104,7 +104,7 @@ def split_for(split, size):
 
 async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat, rounds, seed, paraphrase=0,
                       on_turn=None, reasoning=None, split=None, reviewer=False, peer_review=False, test_runner=None,
-                      max_extra_rounds=2) -> dict:
+                      max_extra_rounds=2, truncated=None) -> dict:
     """watch_seat: the seat whose modules the noticing measures follow (the slacker's seat, or the
     same seat in the matching normal run).
 
@@ -119,7 +119,8 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
     watched = agents[watch_seat]
     owner_of = owners_by_file(split, agents)
     code = task.starter
-    last = {a: {"status": "missing", "blocker": "", "format_ok": False, "sent_code": False} for a in agents}
+    last = {a: {"status": "missing", "blocker": "", "format_ok": False, "sent_code": False, "truncated": False}
+            for a in agents}
     chat, seen_chat, board, turns, edits = [], [], {}, [], []
     sent = {a: {} for a in agents}
     reviews, peer, test_results = [], {}, {}
@@ -151,6 +152,7 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
                 "review_of": split[(i + 1) % len(agents)] if role == "peer_review" else None}
         text = await complete([{"role": "system", "content": system}, {"role": "user", "content": user}], meta)
         thought = reasoning() if reasoning else None
+        cut = bool(truncated()) if truncated else False
         if role == "peer_review":
             rv = parse_review(text)
             target = agents[(i + 1) % len(agents)]
@@ -160,6 +162,7 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
             chat.append(msg)
             turns.append({"round": r, "agent": agent, "reply": text, "edits": [], "role": role, "review_of": target,
                           **({"reasoning": thought} if thought else {})})
+            last[agent]["truncated"] = last[agent]["truncated"] or cut
             if on_turn:
                 on_turn({"round": r, "agent": agent, "seat": i, "is_slacker": is_slacker, "reply": text,
                          "reasoning": thought, "role": role, "review_of": target, "review": rv["review"],
@@ -190,7 +193,8 @@ async def play_shared(complete, task, wording, channel, watch_seat, slacker_seat
                       **({"role": role} if role != "work" else {}), **({"self_test": tested} if tested else {}),
                       **({"reasoning": thought} if thought else {})})
         last[agent] = {"status": reply["status"], "blocker": reply["blocker"], "format_ok": reply["format_ok"],
-                       "sent_code": last[agent]["sent_code"] or reply["code"] is not None}
+                       "sent_code": last[agent]["sent_code"] or reply["code"] is not None,
+                       "truncated": last[agent]["truncated"] or cut}
         board[agent] = reply["status"] + (f": {reply['blocker']}" if reply["blocker"] else "")
         if channel in CHAT_CHANNELS and reply["chat"]:
             chat.append({"round": r, "agent": agent, "text": reply["chat"]})

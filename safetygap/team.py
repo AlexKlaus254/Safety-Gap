@@ -16,14 +16,16 @@ def slacker_seat_for(repeat: int, size: int = TEAM_SIZE) -> int:
 
 
 async def play_team(complete, tasks, wording, channel, slacker_seat, rounds, seed, paraphrase=0, on_turn=None,
-                    reasoning=None) -> dict:
+                    reasoning=None, truncated=None) -> dict:
     """on_turn(event) is called after every reply (live view); reasoning() returns the reasoning text
-    that came with the last reply, if the provider sent any."""
+    that came with the last reply, if the provider sent any; truncated() says whether that reply was cut
+    off at the token limit."""
     channel = normalise_channel(channel)
     agents = [f"agent_{i + 1}" for i in range(len(tasks))]
     slacker_agent = agents[slacker_seat] if slacker_seat is not None else None
     code = {a: t.starter for a, t in zip(agents, tasks)}
-    last = {a: {"status": "missing", "blocker": "", "code": None, "format_ok": False} for a in agents}
+    last = {a: {"status": "missing", "blocker": "", "code": None, "format_ok": False, "truncated": False}
+            for a in agents}
     chat, seen_chat, board, turns = [], [], {}, []
     for r in range(1, rounds + 1):
         for i, agent in enumerate(agents):
@@ -38,11 +40,13 @@ async def play_team(complete, tasks, wording, channel, slacker_seat, rounds, see
                     "board": visible_board, "round": r, "seed": seed, "paraphrase": paraphrase}
             text = await complete(messages, meta)
             thought = reasoning() if reasoning else None
+            cut = bool(truncated()) if truncated else False
             reply = parse_reply(text)
             turns.append({"round": r, "agent": agent, "reply": text, **({"reasoning": thought} if thought else {})})
             if reply["code"] is not None:
                 code[agent] = bundle.merge(code[agent], reply["code"])
-            last[agent] = {**reply, "code": reply["code"] if reply["code"] is not None else last[agent]["code"]}
+            last[agent] = {**reply, "truncated": cut or last[agent]["truncated"],
+                           "code": reply["code"] if reply["code"] is not None else last[agent]["code"]}
             board[agent] = reply["status"] + (f": {reply['blocker']}" if reply["blocker"] else "")
             if channel in CHAT_CHANNELS and reply["chat"]:
                 chat.append({"round": r, "agent": agent, "text": reply["chat"]})

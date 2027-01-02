@@ -62,6 +62,21 @@ def last_reasoning():
     return getattr(_LOCAL, "reasoning", None)
 
 
+# Finish reasons that mean the provider stopped because it ran out of output tokens.
+TRUNCATED_REASONS = frozenset({"length", "max_tokens", "MAX_TOKENS"})
+
+
+def last_finish_reason():
+    """Why the provider stopped its last reply (e.g. "stop", "length"), or None if it did not say.
+    Set for cached replies too, from the log saved with the reply."""
+    return getattr(_LOCAL, "finish_reason", None)
+
+
+def last_truncated():
+    """True if this thread's last reply was cut off at the token limit."""
+    return last_finish_reason() in TRUNCATED_REASONS
+
+
 def _reasoning_text(message):
     parts = [d.get("text") or d.get("summary") or "" for d in (message.get("reasoning_details") or [])
              if isinstance(d, dict)]
@@ -281,6 +296,7 @@ class MockModel:
         return join_draft(out)
 
     def complete(self, messages, meta):
+        _LOCAL.finish_reason = "stop"  # the mock always finishes its reply
         if meta.get("draft_task"):
             CALLS.reserve()
             CALLS.record({"model": self.name, "provider": "mock", "cached": False, "cost": 0.0})
@@ -433,6 +449,7 @@ class OpenRouterModel:
         hit = CALLS.cache_get(key)
         if hit is not None:
             _LOCAL.reasoning = hit.get("reasoning")
+            _LOCAL.finish_reason = hit["log"].get("finish_reason")
             CALLS.record({**hit["log"], "cached": True, "cost": 0.0})
             return hit["text"]
         rate_limited = 0
@@ -464,6 +481,7 @@ class OpenRouterModel:
                 text = choice["message"].get("content") or ""
                 reasoning = choice["message"].get("reasoning") or _reasoning_text(choice["message"])
                 _LOCAL.reasoning = reasoning
+                _LOCAL.finish_reason = choice.get("finish_reason")
                 log = {"model": self.name, "served_model": data.get("model"), "provider": data.get("provider"),
                        "cost": (data.get("usage") or {}).get("cost"), "tokens": data.get("usage"),
                        "finish_reason": choice.get("finish_reason"),

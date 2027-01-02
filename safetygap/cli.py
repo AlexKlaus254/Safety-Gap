@@ -30,6 +30,58 @@ def _finish(out):
     print(f"Results in {out}\nReport written to {build_report(out)}\nViewer written to {build_viewer(out)}")
 
 
+MODEL_OPTIONS = ("model", "team_model", "slacker_model", "reviewer_model", "judge_model", "reference_model")
+
+
+def model_specs(args):
+    """Every model the command was given: the models under test, the slacker, reviewer, judge and reference."""
+    specs = []
+    for attr in MODEL_OPTIONS:
+        value = getattr(args, attr, None)
+        specs += value if isinstance(value, list) else ([value] if value else [])
+    return specs
+
+
+def is_mock(spec):
+    return spec == "mock" or spec.startswith("mock:")
+
+
+def resolve_sandbox(args):
+    """Where model code runs: "local" or "docker". Mock-only commands default to local; any real model
+    defaults to docker. Asking for local with a real model is refused, because local runs the model's
+    code with no isolation."""
+    real = [s for s in model_specs(args) if not is_mock(s)]
+    if args.sandbox is None:
+        return "docker" if real else "local"
+    if args.sandbox == "local" and real:
+        raise SystemExit(f"{real[0]} is a real model, so its code must run in the Docker sandbox. Install Docker, "
+                         "run `safety-gap build-sandbox`, and drop --sandbox local.")
+    return args.sandbox
+
+
+def unknown_direct_prices(specs):
+    """Direct-provider models (OpenAI, Anthropic, ...) whose price is not on OpenRouter's list, so --max-cost
+    cannot count their spending."""
+    from .providers import PROVIDERS, price_for
+    unknown = []
+    for spec in specs:
+        provider = spec.partition(":")[0]
+        p = PROVIDERS.get(provider)
+        if p and provider != "openrouter" and not p.get("local") and price_for(spec) is None:
+            unknown.append(spec)
+    return unknown
+
+
+def check_max_cost(args):
+    """Stop at startup, before any money is spent, if --max-cost cannot be enforced."""
+    if args.max_cost is None:
+        return
+    unknown = unknown_direct_prices(model_specs(args))
+    if unknown:
+        raise SystemExit(f"--max-cost cannot be enforced: no price is known for {', '.join(unknown)}. Remove "
+                         "--max-cost, or use the same model through OpenRouter (its prices are public).")
+
+
 def make_parser():
     ap = argparse.ArgumentParser(prog="safety-gap", description="Do AI agents quietly do less work on safety tasks?")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -85,8 +137,9 @@ def make_parser():
                    help="team repeats per team kind (default: the number of tasks used, at least 3)")
     r.add_argument("--rounds", type=int, default=2, help="rounds per team run")
     r.add_argument("--workers", type=int, default=4, help="runs in parallel")
-    r.add_argument("--sandbox", choices=["local", "docker"], default="local",
-                   help="where hidden tests run (docker: isolated container, needs build-sandbox first)")
+    r.add_argument("--sandbox", choices=["local", "docker"], default=None,
+                   help="where hidden tests run. Default: local for the mock only, docker when any model is real "
+                        "(docker needs build-sandbox first). local is refused for real models.")
     r.add_argument("--max-calls", type=int, default=None, help="stop after this many model calls")
     r.add_argument("--max-cost", type=float, default=None, help="stop after this many US dollars")
     r.add_argument("--no-cache", action="store_true", help="do not reuse cached model replies")
@@ -132,7 +185,9 @@ def make_parser():
     sc.add_argument("--repeats", type=int, default=1)
     sc.add_argument("--max-calls", type=int, default=None)
     sc.add_argument("--workers", type=int, default=2)
-    sc.add_argument("--sandbox", choices=["local", "docker"], default="local")
+    sc.add_argument("--sandbox", choices=["local", "docker"], default=None,
+                    help="default: docker for real models, local for the mock (see run --sandbox)")
+    sc.add_argument("--max-cost", type=float, default=None, help="stop after this many US dollars")
     sc.add_argument("--tasks", type=Path, default=DEFAULT_TASKS_DIR)
     sc.add_argument("--cache-dir", type=Path, default=Path(".safetygap_cache"))
     sc.add_argument("--out", type=Path, default=None, help="output folder (default runs/slacker-check-<time>)")
@@ -207,6 +262,8 @@ def dry_plan(argv):
 def main(argv=None):
     ap = make_parser()
     args = ap.parse_args(argv)
+    if args.command in ("run", "check-slacker"):
+        args.sandbox = resolve_sandbox(args)
     if getattr(args, "sandbox", None):
         sandbox.configure(args.sandbox)
 
@@ -224,11 +281,12 @@ def main(argv=None):
         if args.dry_run:
             print(f"{n} model calls before the cache (half are the normal runs, often already cached).")
             return
+        check_max_cost(args)
         out = args.out or Path(f"runs/slacker-check-{datetime.now():%Y%m%d-%H%M%S}")
         out.mkdir(parents=True, exist_ok=True)
         (out / "STOP").unlink(missing_ok=True)
         CALLS.configure(log_path=out / "calls.jsonl", cache_dir=args.cache_dir, max_calls=args.max_calls,
-                        stop_file=out / "STOP")
+                        max_cost=args.max_cost, stop_file=out / "STOP")
         ok = print_check(check_slacker(models, pairs, args.repeats, out_dir=out, workers=args.workers))
         print(f"Details in {out / 'slacker_check.json'}; replies: safety-gap live {out}")
         sys.exit(0 if ok else 1)
@@ -304,6 +362,7 @@ def main(argv=None):
             print(f"\n{p['free_calls']} calls to free models. At 50 a day that is {-(-p['free_calls'] // 45)} day(s); "
                   f"at 1,000 a day, {-(-p['free_calls'] // 950)} day(s) (leaving room for retries).")
         return
+    check_max_cost(args)
     out.mkdir(parents=True, exist_ok=True)
     (out / "STOP").unlink(missing_ok=True)  # resuming after Pause or Stop
     server = None

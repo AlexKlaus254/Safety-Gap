@@ -178,12 +178,24 @@ class _Events:
             return [e for e in self.events if e["seq"] > seq]
 
 
+def host_allowed(host, port):
+    """MOCK: placeholder for the real Host-header check (owner: Cathryn). Accepts only the loopback names
+    this server is reachable on, which blocks DNS-rebinding style requests."""
+    return host in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+
 def make_server(run_dir, port=8765):
     store = _Events(run_dir)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        def _host_ok(self):
+            if host_allowed(self.headers.get("Host", ""), self.server.server_address[1]):
+                return True
+            self._send(403, "forbidden host", "text/plain")
+            return False
 
         def _send(self, code, body, kind):
             data = body.encode("utf-8") if isinstance(body, str) else body
@@ -195,6 +207,8 @@ def make_server(run_dir, port=8765):
             self.wfile.write(data)
 
         def do_GET(self):
+            if not self._host_ok():
+                return
             url = urlparse(self.path)
             if url.path == "/":
                 self._send(200, PAGE.replace("__RUN__", json.dumps(Path(run_dir).name)), "text/html; charset=utf-8")

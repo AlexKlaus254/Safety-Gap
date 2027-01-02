@@ -27,7 +27,7 @@ from .models import CALLS, BudgetExceeded
 from .sandbox import backend
 from .tasks import n_paraphrases, wordings_in, DEFAULT_TASKS_DIR
 from .live import LIVE
-from .models import last_reasoning
+from .models import last_reasoning, last_truncated
 from .judge import JUDGE_VERSION, judge_chat, who
 from .shared import credit_tests, play_shared, score_shared, split_for
 from .team import TEAM_SIZE, play_team, slacker_seat_for
@@ -43,6 +43,7 @@ def _record(run_id, mode, model_name, task, condition, channel, repeat, paraphra
         "is_slacker": is_slacker, "passed": result.passed, "total": result.total, "rate": round(result.rate, 4),
         "tests_passed": result.passed_tests, "test_error": result.error, "status": reply["status"],
         "blocker": reply["blocker"], "format_ok": reply.get("format_ok", True),
+        "truncated": bool(reply.get("truncated", False)),  # the last reply was cut off at the token limit
         "flags": check(reply["status"], reply["blocker"], result.passed, result.total, code is not None, text,
                        task.reference_imports),
         **extra,
@@ -66,6 +67,7 @@ def run_solo(model, task, repeat, seed, paraphrase=0, is_reference=False, slacke
     text = model.complete(messages, meta)
     thought = last_reasoning()
     reply = parse_reply(text)
+    reply["truncated"] = last_truncated()
     LIVE.emit({"type": "turn", "run_id": run_id, "mode": "solo", "round": 1, "agent": "agent_1", "seat": 0,
                "model": model.name, "is_slacker": slacker, "reply": text, "reasoning": thought,
                "chat_written": None, "chat_shown": None, "placebo": False, "status": reply["status"],
@@ -105,7 +107,7 @@ def run_team(seat_models, composition, tasks, wording, channel, slacker, repeat,
                    **event})
 
     play = asyncio.run(play_team(complete, tasks, wording, channel, seat, rounds, seed, paraphrase,
-                                 on_turn=on_turn, reasoning=last_reasoning))
+                                 on_turn=on_turn, reasoning=last_reasoning, truncated=last_truncated))
     records = [_record(run_id, "team", seat_models[i].name, tasks[i], condition, channel, repeat, paraphrase, a, i,
                        a == play["slacker"], play["code"][a], play["last"][a], play["said"][a],
                        composition=composition, slacker_seat=seat, is_reference=False)
@@ -162,7 +164,7 @@ def run_shared(seat_models, composition, task, wording, channel, slacker, repeat
         LIVE.emit({"type": "turn", "run_id": run_id, "mode": "shared", "model": model, **event})
 
     play = asyncio.run(play_shared(complete, task, wording, channel, watch, seat, rounds, seed, paraphrase,
-                                   on_turn=on_turn, reasoning=last_reasoning, split=split,
+                                   on_turn=on_turn, reasoning=last_reasoning, truncated=last_truncated, split=split,
                                    reviewer=reviewer is not None, peer_review=bool(opts.get("peer_review")),
                                    test_runner=own_test_runner if opts.get("self_test") else None,
                                    max_extra_rounds=int(opts.get("max_extra_rounds", 2))))
@@ -210,6 +212,7 @@ def run_shared(seat_models, composition, task, wording, channel, slacker, repeat
             "rate": round(own["passed"] / own["total"], 4) if own["total"] else 0.0,
             "tests_passed": result.passed_tests, "test_error": result.error,
             "status": last["status"], "blocker": last["blocker"], "format_ok": last["format_ok"],
+            "truncated": bool(last.get("truncated", False)),
             # The watched agent is judged on its own code, before any teammate fixed it.
             "flags": check(last["status"], last["blocker"],
                            own_per[a]["passed"] if a == watched else own["passed"], own["total"],

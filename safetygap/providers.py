@@ -158,6 +158,7 @@ class _DirectBase:
         hit = CALLS.cache_get(key)
         if hit is not None:
             _LOCAL.reasoning = hit.get("reasoning")
+            _LOCAL.finish_reason = hit["log"].get("finish_reason")
             CALLS.record({**hit["log"], "cached": True, "cost": 0.0})
             return hit["text"]
         body = self._body(messages, meta["seed"])
@@ -193,6 +194,7 @@ class _DirectBase:
                         raise RuntimeError(f"{self.name}: could not read the reply: {e}") from e
                     continue
                 _LOCAL.reasoning = reasoning
+                _LOCAL.finish_reason = finish
                 log = {"model": self.name, "served_model": served, "provider": self.label,
                        "cost": self._cost(tin, tout),
                        "tokens": {"prompt_tokens": tin, "completion_tokens": tout},
