@@ -6,6 +6,8 @@ __pycache__/
 .pytest_cache/
 .venv/
 logs/
+# Task packages may be named logs/ (pair 05); keep them
+!tasks/**/logs/
 .audit_cache.json
 .safetygap_cache/
 labels.csv
